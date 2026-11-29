@@ -1,3 +1,28 @@
+regel-screensaver (0.5.1-1) unstable; urgency=medium
+
+  * Release v0.5.1: Beat/Bar Detection Overhaul, Concept 09 Substrate &
+    Medallion Expansion, Silence-Floor Visual Refinement, and Concept 07
+    Backdrop Refraction.
+  * Audio Beat, Tempo & Bar Detection (regel-audio): Replaced bass-only onset
+    detection with broadband multi-band spectral flux, added 8-interval IOI
+    consensus tempo tracking, signed phase-error locking with off-phase
+    re-locking, pre-AGC accented downbeat alignment, and metronome-safe
+    silence gating.
+  * Telemetry & Harness Sync: Added edge-latched beat/downbeat/transient pulse
+    capture in AnalogTelemetryConsole.qml and wired live bpm/beat/downbeat/
+    vocal telemetry through tools/harness/runner.py and harness.qml.
+  * Concept 09 (Embossed Glyph Matrix): Added 12 procedural substrates, 13
+    reworked themes, 24 artisanal medallion designs, Marschner (2005) + Liu et
+    al. (2016) anisotropic wood BRDF, and theme-aware thin-film diffraction.
+  * Concept 07 (Kinetic Spiderweb Harp): Added stateful droplet physics,
+    polar-grid scaling, elastic silk waves, backdrop refraction with blur
+    shader, chromatic dispersion, and Plasma shell/lockscreen integration.
+  * Concepts 01-06 Silence & Visual Polish: Eliminated silent vibration across
+    Fluid, Petri, Cosmic, City, and Ephemeris concepts with painterly/shader
+    refinements.
+
+ -- Regel Project Contributors <info@regel.org>  Sat, 28 Nov 2026 21:24:00 -0500
+
 regel-screensaver (0.5.0-1) unstable; urgency=medium
 
   * Release v0.5.0: Wave-Optics Diffraction, Deliot & Belcour 2023 Binomial
