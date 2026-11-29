@@ -67,6 +67,18 @@ pub struct SpectrumAnalyzer {
     running_peak: f32,
     previous_bass: f32,
     previous_sub_bass: f32,
+    previous_mids: f32,
+    previous_treble: f32,
+    onset_baseline: f32,
+    ioi_history: [f32; 8],
+    ioi_count: usize,
+    ioi_cursor: usize,
+    has_beat_lock: bool,
+    time_since_last_beat: f32,
+    off_phase_streak: u32,
+    bar_energies: [f32; 4],
+    accent_candidate: u32,
+    accent_streak: u32,
     estimated_bpm: f32,
     beat_phase: f32,
     beat_counter: u32,
@@ -104,10 +116,22 @@ impl SpectrumAnalyzer {
             running_peak: 0.06,
             previous_bass: 0.05,
             previous_sub_bass: 0.05,
+            previous_mids: 0.05,
+            previous_treble: 0.05,
+            onset_baseline: 0.0,
+            ioi_history: [0.5; 8],
+            ioi_count: 0,
+            ioi_cursor: 0,
+            has_beat_lock: false,
+            time_since_last_beat: 0.0,
+            off_phase_streak: 0,
+            bar_energies: [0.0; 4],
+            accent_candidate: 0,
+            accent_streak: 0,
             estimated_bpm: 120.0,
             beat_phase: 0.0,
             beat_counter: 0,
-            last_onset_time: 0.0,
+            last_onset_time: -1.0,
             elapsed_time: 0.0,
             silence_duration: 0.0,
             vocal_hysteresis: 0.0,
@@ -254,36 +278,75 @@ impl SpectrumAnalyzer {
         // 7. Detect percussive transient (mic taps, percussive claps, drum kicks)
         let transient = (norm_rms - self.previous_rms) > 0.20
             || (raw_rms > 0.015 && raw_rms > self.previous_rms * 2.5);
-        self.previous_rms = norm_rms;
 
-        // 8. Beat and Tempo Tracking
+        // 8. Broadband Multi-Band Beat, Tempo & Bar Tracking
         let dt = self.window_size as f32 / self.sample_rate;
         self.elapsed_time += dt;
+        self.time_since_last_beat += dt;
 
-        let onset_delta = (norm_bass - self.previous_bass).max(0.0) * 1.2
-            + (norm_sub_bass - self.previous_sub_bass).max(0.0) * 0.8;
-        let is_onset = onset_delta > 0.12 && (self.elapsed_time - self.last_onset_time) > 0.18;
+        let sub_flux = (norm_sub_bass - self.previous_sub_bass).max(0.0);
+        let bass_flux = (norm_bass - self.previous_bass).max(0.0);
+        let mids_flux = (norm_mids - self.previous_mids).max(0.0);
+        let treble_flux = (norm_treble - self.previous_treble).max(0.0);
+        let rms_flux = (norm_rms - self.previous_rms).max(0.0);
+
+        let onset_strength = sub_flux * 0.70
+            + bass_flux * 1.10
+            + mids_flux * 0.90
+            + treble_flux * 0.60
+            + rms_flux * 1.00;
+        let onset_threshold = self.onset_baseline * 1.55 + 0.14;
+        let is_onset = raw_rms > 0.004
+            && onset_strength > onset_threshold
+            && (self.elapsed_time - self.last_onset_time) > 0.18;
+        self.onset_baseline = self.onset_baseline * 0.90 + onset_strength * 0.10;
 
         if is_onset {
             let interval = self.elapsed_time - self.last_onset_time;
             self.last_onset_time = self.elapsed_time;
 
-            if interval >= 0.25 && interval <= 1.5 {
-                let instant_bpm = 60.0 / interval;
-                let normalized_bpm = if instant_bpm < 70.0 {
+            if interval >= 0.25 && interval <= 1.55 {
+                self.ioi_history[self.ioi_cursor] = interval;
+                self.ioi_cursor = (self.ioi_cursor + 1) % self.ioi_history.len();
+                self.ioi_count = (self.ioi_count + 1).min(self.ioi_history.len());
+
+                // Find consensus interval cluster within +-12% tolerance
+                let mut best_count = 0usize;
+                let mut best_sum = 0.0f32;
+                for i in 0..self.ioi_count {
+                    let center = self.ioi_history[i];
+                    let mut count = 0usize;
+                    let mut sum = 0.0f32;
+                    for j in 0..self.ioi_count {
+                        let cand = self.ioi_history[j];
+                        if (cand - center).abs() <= center * 0.12 {
+                            count += 1;
+                            sum += cand;
+                        }
+                    }
+                    if count > best_count {
+                        best_count = count;
+                        best_sum = sum;
+                    }
+                }
+
+                let consensus_interval = if best_count >= 2 {
+                    best_sum / best_count as f32
+                } else {
+                    interval
+                };
+
+                let instant_bpm = 60.0 / consensus_interval;
+                let normalized_bpm = if instant_bpm < 45.0 {
                     instant_bpm * 2.0
-                } else if instant_bpm > 180.0 {
+                } else if instant_bpm > 195.0 {
                     instant_bpm * 0.5
                 } else {
                     instant_bpm
                 };
-                self.estimated_bpm = (self.estimated_bpm * 0.85 + normalized_bpm * 0.15).clamp(40.0, 240.0);
-            }
 
-            if self.beat_phase > 0.70 {
-                self.beat_phase = (self.beat_phase + 0.08).min(0.999);
-            } else if self.beat_phase < 0.30 {
-                self.beat_phase = (self.beat_phase * 0.5).max(0.0);
+                let alpha = if !self.has_beat_lock || best_count >= 3 { 0.45 } else { 0.20 };
+                self.estimated_bpm = (self.estimated_bpm * (1.0 - alpha) + normalized_bpm * alpha).clamp(40.0, 240.0);
             }
         }
 
@@ -292,11 +355,89 @@ impl SpectrumAnalyzer {
 
         let mut beat = false;
         let mut downbeat = false;
+        let mut first_locked_beat = false;
+
+        if is_onset {
+            if !self.has_beat_lock {
+                beat = true;
+                downbeat = true;
+                first_locked_beat = true;
+                self.has_beat_lock = true;
+                self.beat_phase = 0.0;
+                self.beat_counter = 0;
+                self.time_since_last_beat = 0.0;
+                self.off_phase_streak = 0;
+                self.bar_energies = [0.0; 4];
+                self.bar_energies[0] = frame_peak;
+            } else {
+                let err = if self.beat_phase >= 0.5 {
+                    self.beat_phase - 1.0
+                } else {
+                    self.beat_phase
+                };
+
+                if self.beat_phase >= 0.72 && self.time_since_last_beat >= beat_period * 0.55 {
+                    beat = true;
+                    self.beat_phase = 0.0;
+                    self.time_since_last_beat = 0.0;
+                    self.off_phase_streak = 0;
+                } else if self.beat_phase <= 0.25 && self.time_since_last_beat < beat_period * 0.50 {
+                    self.beat_phase = (self.beat_phase * 0.5).max(0.0);
+                    self.off_phase_streak = 0;
+                } else {
+                    self.off_phase_streak += 1;
+                    if self.off_phase_streak >= 2 && self.time_since_last_beat >= beat_period * 0.50 {
+                        beat = true;
+                        self.beat_phase = 0.0;
+                        self.time_since_last_beat = 0.0;
+                        self.off_phase_streak = 0;
+                    } else {
+                        self.beat_phase = (self.beat_phase - err * 0.50).rem_euclid(1.0);
+                    }
+                }
+            }
+        }
 
         if self.beat_phase >= 1.0 {
             self.beat_phase -= 1.0;
-            beat = true;
+            if !beat && self.has_beat_lock && self.time_since_last_beat >= beat_period * 0.50 {
+                beat = true;
+                self.time_since_last_beat = 0.0;
+            }
+        }
+
+        if beat && !first_locked_beat {
             self.beat_counter = (self.beat_counter + 1) % 4;
+            let idx = self.beat_counter as usize;
+            self.bar_energies[idx] = self.bar_energies[idx] * 0.65 + frame_peak * 0.35;
+
+            // Detect consistent accented downbeat if another beat position is >28% louder
+            let mut max_idx = 0usize;
+            for i in 1..4 {
+                if self.bar_energies[i] > self.bar_energies[max_idx] {
+                    max_idx = i;
+                }
+            }
+            let other_sum: f32 = (0..4)
+                .filter(|&i| i != max_idx)
+                .map(|i| self.bar_energies[i])
+                .sum();
+            let other_avg = other_sum / 3.0;
+            if max_idx != 0 && other_avg > 0.01 && self.bar_energies[max_idx] > other_avg * 1.28 {
+                if self.accent_candidate == max_idx as u32 {
+                    self.accent_streak += 1;
+                } else {
+                    self.accent_candidate = max_idx as u32;
+                    self.accent_streak = 1;
+                }
+                if self.accent_streak >= 2 && idx == max_idx {
+                    self.beat_counter = 0;
+                    self.accent_streak = 0;
+                }
+            } else {
+                self.accent_streak = 0;
+            }
+
             if self.beat_counter == 0 {
                 downbeat = true;
             }
@@ -317,12 +458,18 @@ impl SpectrumAnalyzer {
         let mut is_vocal = self.vocal_hysteresis > 0.45;
         let mut vocal_energy = (norm_mids * self.vocal_hysteresis).clamp(0.0, 1.0);
 
-        // 10. Silence Gating (Zero-activity in quiet audio)
+        // 10. Silence Gating (Zero-activity in prolonged quiet audio)
+        let silence_timeout = (beat_period * 2.4).max(1.8);
         if raw_rms < 0.004 {
             self.silence_duration += dt;
-            if self.silence_duration > 0.35 {
+            if self.silence_duration > silence_timeout {
                 beat = false;
                 downbeat = false;
+                self.has_beat_lock = false;
+                self.beat_counter = 0;
+                self.off_phase_streak = 0;
+            }
+            if self.silence_duration > 0.35 {
                 is_vocal = false;
                 self.vocal_hysteresis = 0.0;
                 vocal_energy = 0.0;
@@ -331,8 +478,11 @@ impl SpectrumAnalyzer {
             self.silence_duration = 0.0;
         }
 
+        self.previous_rms = norm_rms;
         self.previous_bass = norm_bass;
         self.previous_sub_bass = norm_sub_bass;
+        self.previous_mids = norm_mids;
+        self.previous_treble = norm_treble;
 
         AudioSpectrum {
             sub_bass: norm_sub_bass,
@@ -532,5 +682,91 @@ mod tests {
         assert!(spec2.bass.is_finite());
         assert!(spec2.rms.is_finite());
         assert!(spec2.bpm.is_finite());
+    }
+
+    #[test]
+    fn test_metronome_mid_frequency_clicks_with_silence() {
+        let sample_rate = 48000.0;
+        let mut analyzer = SpectrumAnalyzer::new(sample_rate, 1024, 0.05);
+
+        // 90 BPM metronome: 0.6667s between clicks -> ~31 frames per beat.
+        // Click is a 1600 Hz woodblock/beep with pure silence between clicks (zero bass).
+        let frames_per_beat = 31usize;
+        let silence = vec![0.0f32; 1024];
+        let click = generate_sine(sample_rate, 1600.0, 0.45, 1024);
+
+        let mut beats_detected = 0;
+        let mut downbeats_detected = 0;
+
+        for frame_idx in 0..(frames_per_beat * 9) {
+            let samples = if frame_idx % frames_per_beat == 0 {
+                &click
+            } else {
+                &silence
+            };
+            let spec = analyzer.analyze(samples);
+            if spec.beat {
+                beats_detected += 1;
+            }
+            if spec.downbeat {
+                downbeats_detected += 1;
+            }
+        }
+
+        assert!(
+            beats_detected >= 7,
+            "Expected metronome beats >= 7, got {}",
+            beats_detected
+        );
+        assert!(
+            downbeats_detected >= 2,
+            "Expected metronome downbeats >= 2, got {}",
+            downbeats_detected
+        );
+        assert!(
+            (analyzer.estimated_bpm - 90.0).abs() <= 12.0,
+            "Expected BPM near 90.0, got {}",
+            analyzer.estimated_bpm
+        );
+    }
+
+    #[test]
+    fn test_accented_bar_downbeat_alignment() {
+        let sample_rate = 48000.0;
+        let mut analyzer = SpectrumAnalyzer::new(sample_rate, 1024, 0.05);
+
+        // 120 BPM (23 frames/beat), but beat 2 (index % 4 == 2) is the accented downbeat
+        let frames_per_beat = 23usize;
+        let silence = vec![0.0f32; 1024];
+        let soft_click = generate_sine(sample_rate, 1200.0, 0.12, 1024);
+        let accent_click = generate_sine(sample_rate, 1800.0, 0.85, 1024);
+
+        let mut last_downbeat_beat_mod = None;
+        let mut beat_num = 0usize;
+
+        for frame_idx in 0..(frames_per_beat * 16) {
+            let is_click = frame_idx % frames_per_beat == 0;
+            let samples = if is_click {
+                let is_accent = (beat_num % 4) == 2;
+                beat_num += 1;
+                if is_accent {
+                    &accent_click
+                } else {
+                    &soft_click
+                }
+            } else {
+                &silence
+            };
+            let spec = analyzer.analyze(samples);
+            if is_click && spec.downbeat {
+                last_downbeat_beat_mod = Some((beat_num - 1) % 4);
+            }
+        }
+
+        assert_eq!(
+            last_downbeat_beat_mod,
+            Some(2),
+            "Expected downbeat to align to the accented beat index 2"
+        );
     }
 }

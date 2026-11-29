@@ -85,6 +85,15 @@ Item {
 
     property real lampBlueLum: 0.85
 
+    // Edge-latched pulse flags so 21ms FFT beat/downbeat pulses are never missed between 60 Hz frames
+    property bool _beatLatch: false
+    property bool _downbeatLatch: false
+    property bool _transientLatch: false
+
+    onBeatChanged: if (beat) _beatLatch = true
+    onDownbeatChanged: if (downbeat) _downbeatLatch = true
+    onTransientHitChanged: if (transientHit) _transientLatch = true
+
     // Scope mode: 0 = Linear Waveform Sweep, 1 = Lissajous Phase Ellipse
     property int scopeMode: 0
 
@@ -176,13 +185,20 @@ Item {
                 }
             }
 
-            let ruby = stepLamp(root.downbeat || root.shockwaveIntensity > 0.2, root.lampRubyLum, root.lampRubyHold, 0.18);
+            let beatActive = root.beat || root._beatLatch;
+            let downbeatActive = root.downbeat || root._downbeatLatch || root.shockwaveIntensity > 0.2;
+            let transientActive = root.transientHit || root._transientLatch;
+            root._beatLatch = false;
+            root._downbeatLatch = false;
+            root._transientLatch = false;
+
+            let ruby = stepLamp(downbeatActive, root.lampRubyLum, root.lampRubyHold, 0.18);
             root.lampRubyLum = ruby.lum; root.lampRubyHold = ruby.hold;
 
-            let amber = stepLamp(root.beat, root.lampAmberLum, root.lampAmberHold, 0.16);
+            let amber = stepLamp(beatActive, root.lampAmberLum, root.lampAmberHold, 0.16);
             root.lampAmberLum = amber.lum; root.lampAmberHold = amber.hold;
 
-            let white = stepLamp(root.transientHit, root.lampWhiteLum, root.lampWhiteHold, 0.12);
+            let white = stepLamp(transientActive, root.lampWhiteLum, root.lampWhiteHold, 0.12);
             root.lampWhiteLum = white.lum; root.lampWhiteHold = white.hold;
 
             let emerald = stepLamp(root.isVocal, root.lampEmeraldLum, root.lampEmeraldHold, 0.22);

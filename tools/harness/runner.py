@@ -364,6 +364,13 @@ class LiveAudioBridge(QObject):
         self._mids = 0.05
         self._treble = 0.05
         self._rms = 0.05
+        self._transient = False
+        self._bpm = 120.0
+        self._beat = False
+        self._downbeat = False
+        self._beat_phase = 0.0
+        self._is_vocal = False
+        self._vocal_energy = 0.0
 
     @pyqtSlot(str)
     def setSource(self, source_name):
@@ -432,17 +439,29 @@ class LiveAudioBridge(QObject):
                 self._mids = data.get("mids", 0.05)
                 self._treble = data.get("treble", 0.05)
                 self._rms = data.get("rms", 0.05)
-                transient = data.get("transient", False)
+                self._transient = bool(data.get("transient", False))
+                self._bpm = float(data.get("bpm", 120.0))
+                self._beat = bool(data.get("beat", False))
+                self._downbeat = bool(data.get("downbeat", False))
+                self._beat_phase = float(data.get("beat_phase", 0.0))
+                self._is_vocal = bool(data.get("is_vocal", False))
+                self._vocal_energy = float(data.get("vocal_energy", 0.0))
 
                 self.spectrumChanged.emit()
-                # Feed spectrum directly into engine bridge
-                self.engine_bridge.setAudio(
+                # Feed full spectrum and beat telemetry into engine bridge
+                self.engine_bridge.setAudioEx(
                     self._sub_bass,
                     self._bass,
                     self._mids,
                     self._treble,
                     self._rms,
-                    transient
+                    self._transient,
+                    self._bpm,
+                    self._beat,
+                    self._downbeat,
+                    self._beat_phase,
+                    self._is_vocal,
+                    self._vocal_energy,
                 )
             except Exception:
                 pass
@@ -466,6 +485,34 @@ class LiveAudioBridge(QObject):
     @pyqtProperty(float, notify=spectrumChanged)
     def rms(self):
         return self._rms
+
+    @pyqtProperty(bool, notify=spectrumChanged)
+    def transient(self):
+        return self._transient
+
+    @pyqtProperty(float, notify=spectrumChanged)
+    def bpm(self):
+        return self._bpm
+
+    @pyqtProperty(bool, notify=spectrumChanged)
+    def beat(self):
+        return self._beat
+
+    @pyqtProperty(bool, notify=spectrumChanged)
+    def downbeat(self):
+        return self._downbeat
+
+    @pyqtProperty(float, notify=spectrumChanged)
+    def beatPhase(self):
+        return self._beat_phase
+
+    @pyqtProperty(bool, notify=spectrumChanged)
+    def isVocal(self):
+        return self._is_vocal
+
+    @pyqtProperty(float, notify=spectrumChanged)
+    def vocalEnergy(self):
+        return self._vocal_energy
 
     @pyqtProperty(float, notify=sensitivityChanged)
     def gain(self):

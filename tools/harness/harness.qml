@@ -134,13 +134,14 @@ ApplicationWindow {
     property bool petriCircularAperture: true
 
     // Neural audio rhythm & vocal choreography
-    property real bpm: (typeof sldBpm !== "undefined") ? sldBpm.value : 124.0
-    property bool beat: (typeof chkBeat !== "undefined") ? chkBeat.checked : (root.bass > 0.6)
-    property bool downbeat: (typeof chkDownbeat !== "undefined") ? chkDownbeat.checked : (root.subBass > 0.7)
-    property real beatPhase: (root.simTime * (root.bpm / 60.0)) % 1.0
-    property bool isVocal: (typeof chkVocal !== "undefined") ? chkVocal.checked : (root.mids > 0.45)
-    property real vocalEnergy: (typeof sldVocalEnergy !== "undefined") ? sldVocalEnergy.value : (root.mids * 0.8)
-    property bool transientHit: root.shockwaveIntensity > 0.4
+    readonly property bool isLiveAudioActive: (typeof liveAudio !== "undefined") && ((typeof radAudioLive !== "undefined" && radAudioLive.checked) || (typeof radAudioMic !== "undefined" && radAudioMic.checked))
+    property real bpm: isLiveAudioActive ? liveAudio.bpm : ((typeof sldBpm !== "undefined") ? sldBpm.value : 124.0)
+    property bool beat: isLiveAudioActive ? liveAudio.beat : ((typeof chkBeat !== "undefined") ? chkBeat.checked : (root.bass > 0.6))
+    property bool downbeat: isLiveAudioActive ? liveAudio.downbeat : ((typeof chkDownbeat !== "undefined") ? chkDownbeat.checked : (root.subBass > 0.7))
+    property real beatPhase: isLiveAudioActive ? liveAudio.beatPhase : ((root.simTime * (root.bpm / 60.0)) % 1.0)
+    property bool isVocal: isLiveAudioActive ? liveAudio.isVocal : ((typeof chkVocal !== "undefined") ? chkVocal.checked : (root.mids > 0.45))
+    property real vocalEnergy: isLiveAudioActive ? liveAudio.vocalEnergy : ((typeof sldVocalEnergy !== "undefined") ? sldVocalEnergy.value : (root.mids * 0.8))
+    property bool transientHit: isLiveAudioActive ? (liveAudio.transient || root.shockwaveIntensity > 0.4) : (root.shockwaveIntensity > 0.4)
 
     function updateAudioParams() {
         if (typeof liveAudio !== "undefined" && typeof liveAudio.setSensitivity === "function") {
