@@ -9,6 +9,7 @@ Item {
 
     property real simTime: 0.0
     property real keystrokeEnergy: 0.0
+    property point keystrokePos: Qt.point(0.5, 0.5)
     property real shockwaveIntensity: 0.0
     property real vortexSpeed: 0.5
     property real subBass: 0.05
@@ -149,6 +150,7 @@ Item {
         visible: lockScreenRoot.activeConcept === 7
         simTime: lockScreenRoot.simTime
         keystrokeEnergy: lockScreenRoot.keystrokeEnergy
+        keystrokePos: lockScreenRoot.keystrokePos
         shockwaveIntensity: lockScreenRoot.shockwaveIntensity
         vortexSpeed: lockScreenRoot.vortexSpeed
         bass: lockScreenRoot.bass
@@ -157,6 +159,8 @@ Item {
         beatPhase: lockScreenRoot.beatPhase
         pointerPos: lockScreenRoot.pointerPos
         pointerVel: lockScreenRoot.pointerVel
+        backdropMode: 1
+        backdropPreset: 0
     }
 
     // Concept 8: The Analog Telemetry Console (Dual Ballistic Galvanometers & Phosphor CRT)
@@ -209,6 +213,9 @@ Item {
             lockScreenRoot.vortexSpeed = -1.5 // Negative pressure suction
         } else {
             lockScreenRoot.keystrokeEnergy = Math.min(2.0, lockScreenRoot.keystrokeEnergy + 0.35)
+            let kh = ((event.key * 2654435761) >>> 0) % 1000
+            let ang = (kh / 1000.0) * 6.28318530
+            lockScreenRoot.keystrokePos = Qt.point(0.5 + 0.32 * Math.cos(ang), 0.5 + 0.32 * Math.sin(ang))
         }
         event.accepted = false // Forward key event to password box
     }

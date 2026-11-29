@@ -140,6 +140,30 @@
       <label>Droplet Vibration Sensitivity</label>
       <default>0.55</default>
     </entry>
+    <entry name="harpChromaticDispersion" type="Double">
+      <label>Dewdrop Chromatic Dispersion</label>
+      <default>0.85</default>
+    </entry>
+    <entry name="harpBackdropMode" type="Int">
+      <label>Spiderweb Backdrop Mode</label>
+      <default>2</default>
+    </entry>
+    <entry name="harpBackdropPreset" type="Int">
+      <label>Bundled Backdrop Preset</label>
+      <default>0</default>
+    </entry>
+    <entry name="harpBackdropUrl" type="String">
+      <label>Custom / Picture of the Day Image Path</label>
+      <default></default>
+    </entry>
+    <entry name="harpBackdropDim" type="Double">
+      <label>Backdrop Dimming</label>
+      <default>0.58</default>
+    </entry>
+    <entry name="harpBackdropConcept" type="Int">
+      <label>Snapshot Source Concept</label>
+      <default>6</default>
+    </entry>
     <!-- Archetype 8: Analog Telemetry Console -->
     <entry name="concept8Palette" type="Int">
       <label>Analog Console Finish &amp; Dial Palette</label>

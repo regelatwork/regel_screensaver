@@ -204,6 +204,12 @@ Item {
         condensationRate: fullRep.plasmoidItem.harpCondensationRate
         silkFriction: fullRep.plasmoidItem.harpSilkFriction
         vibrationSensitivity: fullRep.plasmoidItem.harpVibrationSensitivity
+        chromaticDispersion: fullRep.plasmoidItem.harpChromaticDispersion
+        backdropMode: fullRep.plasmoidItem.harpBackdropMode
+        backdropPreset: fullRep.plasmoidItem.harpBackdropPreset
+        backdropUrl: fullRep.plasmoidItem.harpBackdropUrl
+        backdropDim: fullRep.plasmoidItem.harpBackdropDim
+        backdropConceptId: fullRep.plasmoidItem.harpBackdropConcept
         colorSilk: fullRep.plasmoidItem.currentHarpPalette.silk
         colorDew: fullRep.plasmoidItem.currentHarpPalette.dew
         colorResonance: fullRep.plasmoidItem.currentHarpPalette.resonance

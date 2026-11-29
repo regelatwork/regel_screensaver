@@ -52,6 +52,12 @@ Kirigami.FormLayout {
     property alias cfg_harpCondensationRate: harpCondensationSlider.value
     property alias cfg_harpSilkFriction: harpFrictionSlider.value
     property alias cfg_harpVibrationSensitivity: harpVibSlider.value
+    property alias cfg_harpChromaticDispersion: harpDispersionSlider.value
+    property int cfg_harpBackdropMode: 2
+    property int cfg_harpBackdropPreset: 0
+    property alias cfg_harpBackdropUrl: harpBackdropUrlField.text
+    property alias cfg_harpBackdropDim: harpBackdropDimSlider.value
+    property int cfg_harpBackdropConcept: 6
 
     // Archetype 8: The Analog Telemetry Console
     property int cfg_concept8Palette: 0
@@ -322,6 +328,80 @@ Kirigami.FormLayout {
         to: 1.0
         stepSize: 0.05
         value: 0.55
+    }
+
+    QQC2.Slider {
+        id: harpDispersionSlider
+        Kirigami.FormData.label: "Chromatic Dispersion:"
+        visible: root.cfg_activeConcept === 7
+        from: 0.0
+        to: 2.0
+        stepSize: 0.05
+        value: 0.85
+    }
+
+    QQC2.ComboBox {
+        id: harpBackdropModeCombo
+        Kirigami.FormData.label: "Backdrop Source:"
+        visible: root.cfg_activeConcept === 7
+        model: [
+            "Procedural Moonlit Void",
+            "Bundled Nature Preset",
+            "Custom Image / PotD (with Preset Fallback)",
+            "Regel Concept Snapshot"
+        ]
+        currentIndex: Math.max(0, Math.min(3, root.cfg_harpBackdropMode))
+        onActivated: (index) => { root.cfg_harpBackdropMode = index }
+    }
+
+    QQC2.ComboBox {
+        id: harpBackdropPresetCombo
+        Kirigami.FormData.label: "Bundled Preset:"
+        visible: root.cfg_activeConcept === 7 && root.cfg_harpBackdropMode === 1
+        model: [
+            "Moonlit Pine Canopy",
+            "Golden Dawn Meadow",
+            "Emerald Moss Forest",
+            "Twilight Lotus Pond"
+        ]
+        currentIndex: Math.max(0, Math.min(3, root.cfg_harpBackdropPreset))
+        onActivated: (index) => { root.cfg_harpBackdropPreset = index }
+    }
+
+    QQC2.TextField {
+        id: harpBackdropUrlField
+        Kirigami.FormData.label: "Image File Path:"
+        visible: root.cfg_activeConcept === 7 && root.cfg_harpBackdropMode === 2
+        placeholderText: "/path/to/image.jpg (leave blank for preset)"
+    }
+
+    QQC2.ComboBox {
+        id: harpBackdropConceptCombo
+        Kirigami.FormData.label: "Snapshot Concept:"
+        visible: root.cfg_activeConcept === 7 && root.cfg_harpBackdropMode === 3
+        readonly property var conceptIds: [1, 2, 3, 4, 5, 6, 8, 9]
+        model: [
+            "1. Liquid Neon Abyss",
+            "2. Living Petri Dish",
+            "3. Tranquil Koi Sanctuary",
+            "4. Cosmic Gravitational Sandbox",
+            "5. Synthwave Megacity",
+            "6. Realtime Ephemeris Biome",
+            "8. Analog Telemetry Console",
+            "9. Embossed Glyph Matrix"
+        ]
+        currentIndex: Math.max(0, conceptIds.indexOf(root.cfg_harpBackdropConcept))
+        onActivated: (index) => { root.cfg_harpBackdropConcept = conceptIds[index] }
+    }
+
+    QQC2.Slider {
+        id: harpBackdropDimSlider
+        Kirigami.FormData.label: "Backdrop Brightness:"
+        visible: root.cfg_activeConcept === 7 && root.cfg_harpBackdropMode > 0
+        from: 0.20
+        to: 1.0
+        stepSize: 0.05
+        value: 0.58
     }
 
     // --- Concept 8: The Analog Telemetry Console ---

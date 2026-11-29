@@ -113,6 +113,12 @@ WallpaperItem {
     property real harpCondensationRate: (wallpaperRoot.configuration && typeof wallpaperRoot.configuration.harpCondensationRate === "number") ? wallpaperRoot.configuration.harpCondensationRate : 0.35
     property real harpSilkFriction: (wallpaperRoot.configuration && typeof wallpaperRoot.configuration.harpSilkFriction === "number") ? wallpaperRoot.configuration.harpSilkFriction : 0.65
     property real harpVibrationSensitivity: (wallpaperRoot.configuration && typeof wallpaperRoot.configuration.harpVibrationSensitivity === "number") ? wallpaperRoot.configuration.harpVibrationSensitivity : 0.55
+    property real harpChromaticDispersion: (wallpaperRoot.configuration && typeof wallpaperRoot.configuration.harpChromaticDispersion === "number") ? wallpaperRoot.configuration.harpChromaticDispersion : 0.85
+    property int harpBackdropMode: (wallpaperRoot.configuration && typeof wallpaperRoot.configuration.harpBackdropMode === "number") ? wallpaperRoot.configuration.harpBackdropMode : 2
+    property int harpBackdropPreset: (wallpaperRoot.configuration && typeof wallpaperRoot.configuration.harpBackdropPreset === "number") ? wallpaperRoot.configuration.harpBackdropPreset : 0
+    property string harpBackdropUrl: (wallpaperRoot.configuration && typeof wallpaperRoot.configuration.harpBackdropUrl === "string") ? wallpaperRoot.configuration.harpBackdropUrl : ""
+    property real harpBackdropDim: (wallpaperRoot.configuration && typeof wallpaperRoot.configuration.harpBackdropDim === "number") ? wallpaperRoot.configuration.harpBackdropDim : 0.58
+    property int harpBackdropConcept: (wallpaperRoot.configuration && typeof wallpaperRoot.configuration.harpBackdropConcept === "number") ? wallpaperRoot.configuration.harpBackdropConcept : 6
 
     // --- Concept 8 Parameters ---
     property int concept8PaletteIdx: (wallpaperRoot.configuration && typeof wallpaperRoot.configuration.concept8Palette === "number") ? wallpaperRoot.configuration.concept8Palette : 0
@@ -335,6 +341,12 @@ WallpaperItem {
                 target.condensationRate = Qt.binding(() => wallpaperRoot.harpCondensationRate);
                 target.silkFriction = Qt.binding(() => wallpaperRoot.harpSilkFriction);
                 target.vibrationSensitivity = Qt.binding(() => wallpaperRoot.harpVibrationSensitivity);
+                target.chromaticDispersion = Qt.binding(() => wallpaperRoot.harpChromaticDispersion);
+                target.backdropMode = Qt.binding(() => wallpaperRoot.harpBackdropMode);
+                target.backdropPreset = Qt.binding(() => wallpaperRoot.harpBackdropPreset);
+                target.backdropUrl = Qt.binding(() => wallpaperRoot.harpBackdropUrl);
+                target.backdropDim = Qt.binding(() => wallpaperRoot.harpBackdropDim);
+                target.backdropConceptId = Qt.binding(() => wallpaperRoot.harpBackdropConcept);
                 target.colorSilk = Qt.binding(() => wallpaperRoot.currentHarpPalette.silk);
                 target.colorDew = Qt.binding(() => wallpaperRoot.currentHarpPalette.dew);
                 target.colorResonance = Qt.binding(() => wallpaperRoot.currentHarpPalette.resonance);

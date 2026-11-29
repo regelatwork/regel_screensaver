@@ -101,6 +101,12 @@ PlasmoidItem {
     property real harpCondensationRate: (Plasmoid.configuration && typeof Plasmoid.configuration.harpCondensationRate === "number") ? Plasmoid.configuration.harpCondensationRate : 0.35
     property real harpSilkFriction: (Plasmoid.configuration && typeof Plasmoid.configuration.harpSilkFriction === "number") ? Plasmoid.configuration.harpSilkFriction : 0.65
     property real harpVibrationSensitivity: (Plasmoid.configuration && typeof Plasmoid.configuration.harpVibrationSensitivity === "number") ? Plasmoid.configuration.harpVibrationSensitivity : 0.55
+    property real harpChromaticDispersion: (Plasmoid.configuration && typeof Plasmoid.configuration.harpChromaticDispersion === "number") ? Plasmoid.configuration.harpChromaticDispersion : 0.85
+    property int harpBackdropMode: (Plasmoid.configuration && typeof Plasmoid.configuration.harpBackdropMode === "number") ? Plasmoid.configuration.harpBackdropMode : 1
+    property int harpBackdropPreset: (Plasmoid.configuration && typeof Plasmoid.configuration.harpBackdropPreset === "number") ? Plasmoid.configuration.harpBackdropPreset : 0
+    property string harpBackdropUrl: (Plasmoid.configuration && typeof Plasmoid.configuration.harpBackdropUrl === "string") ? Plasmoid.configuration.harpBackdropUrl : ""
+    property real harpBackdropDim: (Plasmoid.configuration && typeof Plasmoid.configuration.harpBackdropDim === "number") ? Plasmoid.configuration.harpBackdropDim : 0.58
+    property int harpBackdropConcept: (Plasmoid.configuration && typeof Plasmoid.configuration.harpBackdropConcept === "number") ? Plasmoid.configuration.harpBackdropConcept : 6
 
     // --- Concept 8 Parameters ---
     property int concept8PaletteIdx: (Plasmoid.configuration && typeof Plasmoid.configuration.concept8Palette === "number") ? Plasmoid.configuration.concept8Palette : 0
