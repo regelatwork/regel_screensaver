@@ -42,26 +42,21 @@ graph LR
 
 ---
 
-## 3. Technical Simulation Blueprint
+## 3. Technical Simulation Architecture
 
-### 1. Mass-Spring-Damper Network (Position-Based Dynamics / Verlet)
-The web consists of $N$ nodes connected by $M$ elastic springs. The state is integrated using Verlet integration:
-$$\mathbf{x}_i^{t + \Delta t} = 2\mathbf{x}_i^t - \mathbf{x}_i^{t - \Delta t} + \mathbf{a}_i \Delta t^2$$
+### 1. Analytic Polar Lattice & Traveling Elastic Impulse Waves
+The web lattice is rendered in `engine/shaders/harp.frag` as an $O(1)$ analytic polar signed-distance field (20 jittered radial spokes and 32 progressive orb-weaver capture rings) with gravity-consistent catenary sag, multi-octave ambient wind sway, and up to 6 active traveling elastic impulse wave packets (`u_wave0..5`) driven by droplet recoil and impact events.
 
-Internal spring tension forces between connected nodes $(i, j)$:
-$$\mathbf{F}_{ij} = -k_s (\|\mathbf{x}_i - \mathbf{x}_j\| - L_0) \frac{\mathbf{x}_i - \mathbf{x}_j}{\|\mathbf{x}_i - \mathbf{x}_j\|} - k_d (\mathbf{v}_i - \mathbf{v}_j)$$
-* $k_s$: Structural spring stiffness.
-* $k_d$: Damping coefficient (controls how long plucked strings ring).
-* $L_0$: Rest length of the silk segment.
+### 2. Stateful Droplet Physics & Polar Spatial Grid (`80×32`)
+`engine/KineticSpiderwebHarp.qml` simulates up to 420 physical dew droplets across radial spokes, capture spirals, and free-falling teardrop trajectories (`u_fall0..15`):
+* **Stick-Slip & Branching**: Pinned beads grow via slow diffusive condensation and depin under gravity, wind, or acoustic/pluck vibration; sliding drops route across radial-spiral knots using angle-correlated branching and pool or detach at catenary minima.
+* **3D Volume & Momentum Coalescence**: Swept zero-tunneling collision detection merges touching drops conserving 3D volume ($r_{\text{new}} = (r_1^3 + r_2^3)^{1/3}$) and mass-weighted momentum, emitting downward elastic impulse waves.
+* **Polar Spatial Grid Packing**: Active on-web drops are packed into an `80×32` RGBA `ImageData` texture (`u_drop_grid`: 20 spokes × 4 slots × 32 rings) for $O(1)$ fragment-shader neighborhood lookups.
 
-### 2. Physical String Harmonic Wave Equation
-Plucked silk strands simulate physical transverse wave propagation:
-$$y(x, t) = \sum_{n=1}^\infty A_n \sin\left(\frac{n\pi x}{L}\right) \cos(\omega_n t) e^{-\gamma_n t}$$
-* Frequencies $\omega_n = \frac{n\pi}{L} \sqrt{\frac{T}{\mu}}$ scale with strand tension $T$ and linear density $\mu$.
-* Produces authentic visual harmonics (fundamental, second harmonic nodes) along the thread.
+### 3. Physical String Harmonic Wave Equation
+Plucked silk strands simulate transverse standing-wave harmonics:
+$$y(x, t) = \sum_{n=1}^{2} A_n \sin\left(\frac{n\pi x}{L}\right) \sin(\omega_n t + \phi_n)$$
+* High-frequency harmonic phases are pre-wrapped in 64-bit JS (`u_harm_phase1`, `u_harm_phase2`) to guarantee drift-free `float32` precision over multi-hour runtimes.
 
-### 3. Dew Drop Optical Prism Shader
-Each dewdrop is rendered as a sphere with dielectric refraction and Fresnel specular reflection:
-* **Fresnel Schlick Approximation**:
-  $$R(\theta) = R_0 + (1 - R_0)(1 - \cos \theta)^5$$
-* **Chromatic Dispersion**: Refracts red, green, and blue wavelengths with slightly different indices of refraction ($\eta_R = 1.331, \eta_G = 1.333, \eta_B = 1.338$), generating prismatic rainbows and sparkling caustic glints on screen.
+### 4. Dew Drop Optical Prism Shader
+Each dewdrop is rendered as a dielectric sphere with Schlick Fresnel rim reflection ($R_0 = 0.02$, exponent $5$), internal caustic crescent dispersion, Blinn-Phong specular highlights, and inverted backdrop refraction with analytical RGB chromatic dispersion.

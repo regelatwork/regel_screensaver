@@ -34,6 +34,14 @@ Item {
     property real silkFriction: 0.65
     property real vibrationSensitivity: 0.55
 
+    // Backdrop Image & Ball-Lens Refraction Controls
+    // 0 = Procedural Void, 1 = Bundled Preset, 2 = Local/PotD Image, 3 = Concept Snapshot
+    property int backdropMode: 0
+    property int backdropPreset: 0
+    property string backdropUrl: ""
+    property real backdropDim: 0.58
+    property int backdropConceptId: 6
+
     // Neural audio rhythm & vocal choreography
     property real beatPhase: 0.0
     property bool beat: false
@@ -84,63 +92,13 @@ Item {
     property color colorResonance: "#38bdf8"
     property color colorVoid: "#050814"
 
-    readonly property var harpPalettes: [
-        {
-            name: "Moonlit Gossamer (Ethereal Silver & Dewdrop Diamond)",
-            silk: "#e2e8f0",
-            dew: "#67e8f9",
-            resonance: "#38bdf8",
-            voidColor: "#050814"
-        },
-        {
-            name: "Golden Laser Harp (Warm Amber & Radiant Topaz)",
-            silk: "#fef08a",
-            dew: "#facc15",
-            resonance: "#f59e0b",
-            voidColor: "#0c0a00"
-        },
-        {
-            name: "Bioluminescent Abyssal (Deep Emerald & Sea Green)",
-            silk: "#a7f3d0",
-            dew: "#34d399",
-            resonance: "#10b981",
-            voidColor: "#022c22"
-        },
-        {
-            name: "Electric Synapse (Neon Magenta & Plasma Violet)",
-            silk: "#f472b6",
-            dew: "#ec4899",
-            resonance: "#a855f7",
-            voidColor: "#18021a"
-        },
-        {
-            name: "Frost Crystal Web (Ice Blue & Prismatic Rime)",
-            silk: "#f0f9ff",
-            dew: "#bae6fd",
-            resonance: "#7dd3fc",
-            voidColor: "#021220"
-        }
-    ]
-
-    property int currentPaletteIndex: 0
-
-    function setHarpPalette(idx) {
-        if (idx < 0 || idx >= harpPalettes.length) return
-        currentPaletteIndex = idx
-        var p = harpPalettes[idx]
-        colorSilk = Qt.color(p.silk)
-        colorDew = Qt.color(p.dew)
-        colorResonance = Qt.color(p.resonance)
-        colorVoid = Qt.color(p.voidColor)
-    }
-
     function pluck(px, py, amp) {
         pluckPoint = Qt.point(px, py)
         pluckAmplitude = Math.max(pluckAmplitude, amp)
     }
 
     // ------------------------------------------------------------------------
-    // Stateful Droplet Physics Engine (320 physical droplets via 80x32 polar grid)
+    // Stateful Droplet Physics Engine (420 physical droplets via 80x32 polar grid)
     // Mirrors exact web geometry from harp.frag for pixel-accurate strand seating
     // ------------------------------------------------------------------------
     readonly property int maxDrops: 420
@@ -152,6 +110,10 @@ Item {
     property var wavePool: []
     property int nextWaveSlot: 0
     property bool dropsInitialized: false
+    property bool anyDropMoving: true
+    property var bucketHead: null
+    property var dropNext: null
+    property var fallingIndices: null
 
     function fract(x) {
         return x - Math.floor(x)
@@ -262,9 +224,11 @@ Item {
         var spacing = getSpiralSpacing(tens)
         var ringR = spiralIndexToRadius(k, spacing)
         var sagCoeff = span * (0.14 + 0.09 / Math.max(0.55, 0.45 + tens * 0.55))
+        var midAng = a0 + 0.5 * span
+        var signedSag = -Math.sin(midAng) * sagCoeff
         var angle = a0 + u * span
         var catArc = 4.0 * u * (1.0 - u)
-        var r = ringR / (1.0 + sagCoeff * catArc)
+        var r = ringR * (1.0 + signedSag * catArc)
         return { x: Math.cos(angle) * r, y: Math.sin(angle) * r, r: r }
     }
 
@@ -402,7 +366,7 @@ Item {
         var invTens = 1.0 / Math.max(0.55, 0.50 + tens * 0.50)
         // Account for static weight sag so detachment is visually seamless as the thread snaps up!
         var mSag = Math.pow(d.radius / 0.010, 3.0)
-        var staticSag = Math.min(0.014, 0.0042 * mSag) * invTens
+        var staticSag = Math.min(0.0085, 0.0028 * mSag) * invTens
         // Launch upward (+Y) elastic recoil wave from the release point
         var recoilAmp = Math.min(0.016, 0.0048 * Math.pow(d.radius / 0.008, 2.5)) * invTens
         spawnWave(localX, localY, recoilAmp)
@@ -414,6 +378,8 @@ Item {
         d.pinned = false
         d.x = sx + w.x
         d.y = sy + w.y
+        d.prevX = d.x
+        d.prevY = d.y
         d.vx = w.x * 0.35
         d.vy = -Math.max(0.035, Math.abs(d.speed) * 0.35)
         d.speed = 0.0
@@ -447,7 +413,7 @@ Item {
         var aspect = (root.height > 10 && root.width > 10) ? (root.width / root.height) : (16.0 / 9.0)
         var hub = getHub(aspect)
         var spacing = getSpiralSpacing(tens)
-        var onSpiral = (Math.random() < 0.50)
+        var onSpiral = (Math.random() < 0.80)
         var spoke = 0
         var k = 4
         var uVal = 0.5
@@ -455,10 +421,10 @@ Item {
         var py = 0.0
         var pr = 0.2
 
-        // Rejection-sample within the visible viewport anywhere along spokes or spirals
+        // Rejection-sample within the visible viewport (outer-weighted for uniform arc-length density)
         for (var attempt = 0; attempt < 16; ++attempt) {
             spoke = Math.floor(Math.random() * numRadials)
-            k = 1 + Math.floor(Math.random() * 29) // rings 1..29 (covers full 16:9 viewport)
+            k = 1 + Math.floor(Math.sqrt(Math.random()) * 29) // rings 1..29
             if (onSpiral) {
                 uVal = 0.05 + Math.random() * 0.90
                 var ptTry = spiralPoint(spoke, k, uVal, tens)
@@ -504,10 +470,10 @@ Item {
 
         if (initialSeed) {
             var sr = Math.random()
-            // Mostly delicate morning-dew pearls with a few larger coalesced beads
-            d.radius = 0.0029 + (sr * sr * sr) * 0.0068 // 0.0029 .. 0.0097
+            // Start as small morning-dew beads that grow slowly over time
+            d.radius = 0.0026 + (sr * sr * sr) * 0.0028 // 0.0026 .. 0.0054
         } else {
-            d.radius = 0.0029 + Math.random() * 0.0015 // fresh condensation bead
+            d.radius = 0.0026 + Math.random() * 0.0012 // fresh condensation bead
         }
     }
 
@@ -544,7 +510,7 @@ Item {
         var s = (len2 > 1e-10) ? Math.max(0.0, Math.min(1.0, -(rx0 * drx + ry0 * dry) / len2)) : 0.0
         var cx = rx0 + s * drx
         var cy = ry0 + s * dry
-        var touchR = (da.radius + db.radius) * 1.08
+        var touchR = (da.radius + db.radius) * 1.35
 
         if (cx * cx + cy * cy <= touchR * touchR) {
             var aWins = false
@@ -559,24 +525,35 @@ Item {
 
             var r1 = surv.radius
             var r2 = eaten.radius
-            // Conserve 2D silhouette area (sqrt(r1^2 + r2^2)) so merged droplets visibly grow on screen
-            surv.radius = Math.min(0.0195, Math.hypot(r1, r2))
+            var m1 = r1 * r1 * r1
+            var m2 = r2 * r2 * r2
+            var mTot = Math.max(1e-12, m1 + m2)
+            // Conserve 3D droplet volume: r_new = (r1^3 + r2^3)^(1/3)
+            surv.radius = Math.min(0.0195, Math.cbrt(m1 + m2))
             eaten.active = false
             surv.cooldown = 0.0
 
             if (surv.mode !== "falling") {
+                var v1 = surv.pinned ? 0.0 : surv.speed
+                var v2 = eaten.pinned ? 0.0 : eaten.speed
+                var vMerged = (m1 * v1 + m2 * v2) / mTot
                 if (!eaten.pinned && surv.pinned) {
                     surv.pinned = false
-                    surv.speed = eaten.speed * 0.85
+                    surv.speed = vMerged
                 } else if (!surv.pinned) {
-                    surv.speed *= 1.12
+                    // Small capillary surface-energy boost along travel direction
+                    var surfGain = 1.0 + 0.08 * Math.min(1.0, m2 / Math.max(1e-12, m1))
+                    surv.speed = vMerged * surfGain
                 }
                 if (emitWaves) {
                     var mergeAmp = Math.min(0.008, 0.0024 * Math.pow(surv.radius / 0.009, 2.0)) * invTens
                     spawnWave(surv.x, surv.y, -mergeAmp)
                 }
             } else {
-                surv.vy -= 0.04
+                var eVx = (eaten.mode === "falling") ? eaten.vx : 0.0
+                var eVy = (eaten.mode === "falling") ? eaten.vy : 0.0
+                surv.vx = (m1 * surv.vx + m2 * eVx) / mTot
+                surv.vy = (m1 * surv.vy + m2 * eVy) / mTot
             }
             return true
         }
@@ -586,8 +563,15 @@ Item {
     function mergeTouchingDrops(hub, tens, invTens, emitWaves) {
         var spacing = getSpiralSpacing(tens)
         var totalCells = numRadials * numRings
-        var buckets = new Array(totalCells)
-        var fallingIndices = []
+        if (!bucketHead || bucketHead.length !== totalCells) {
+            bucketHead = new Int32Array(totalCells)
+        }
+        if (!dropNext || dropNext.length !== maxDrops) {
+            dropNext = new Int32Array(maxDrops)
+        }
+        if (!fallingIndices || fallingIndices.length !== maxDrops) {
+            fallingIndices = new Int32Array(maxDrops)
+        }
 
         var passes = 0
         var mergedAny = true
@@ -595,33 +579,28 @@ Item {
             mergedAny = false
             passes++
 
-            for (var c = 0; c < totalCells; ++c) buckets[c] = null
-            fallingIndices.length = 0
+            for (var c = 0; c < totalCells; ++c) bucketHead[c] = -1
+            var fallingCount = 0
 
-            // Bin all active drops into the 20x32 polar spatial grid (O(N))
+            // Bin all active drops into the 20x32 polar spatial grid using pre-allocated linked lists
             for (var i = 0; i < maxDrops; ++i) {
                 var d = dropPool[i]
                 if (!d.active) continue
                 if (d.mode === "falling") {
-                    fallingIndices.push(i)
+                    fallingIndices[fallingCount++] = i
                 } else {
-                    var kCell = (d.mode === "spiral")
-                        ? Math.max(0, Math.min(numRings - 1, d.k))
-                        : Math.max(0, Math.min(numRings - 1, Math.floor(radiusToSpiralIndex(d.r, spacing))))
+                    var kCell = Math.max(0, Math.min(numRings - 1, Math.floor(radiusToSpiralIndex(d.r, spacing))))
                     var sCell = ((d.spokeIdx % numRadials) + numRadials) % numRadials
                     var bKey = sCell * numRings + kCell
-                    if (!buckets[bKey]) buckets[bKey] = [i]
-                    else buckets[bKey].push(i)
+                    dropNext[i] = bucketHead[bKey]
+                    bucketHead[bKey] = i
                 }
             }
 
             // 1. On-web drops check their 3x3 polar cell neighborhood
             for (var s0 = 0; s0 < numRadials; ++s0) {
                 for (var k0 = 0; k0 < numRings; ++k0) {
-                    var listA = buckets[s0 * numRings + k0]
-                    if (!listA) continue
-                    for (var ia = 0; ia < listA.length; ++ia) {
-                        var idxA = listA[ia]
+                    for (var idxA = bucketHead[s0 * numRings + k0]; idxA !== -1; idxA = dropNext[idxA]) {
                         var da = dropPool[idxA]
                         if (!da.active) continue
                         for (var ds = -1; ds <= 1; ++ds) {
@@ -629,10 +608,7 @@ Item {
                             for (var dk = -1; dk <= 1; ++dk) {
                                 var k1 = k0 + dk
                                 if (k1 < 0 || k1 >= numRings) continue
-                                var listB = buckets[s1 * numRings + k1]
-                                if (!listB) continue
-                                for (var ib = 0; ib < listB.length; ++ib) {
-                                    var idxB = listB[ib]
+                                for (var idxB = bucketHead[s1 * numRings + k1]; idxB !== -1; idxB = dropNext[idxB]) {
                                     if (idxB <= idxA) continue
                                     var db = dropPool[idxB]
                                     if (!db.active) continue
@@ -650,13 +626,13 @@ Item {
             }
 
             // 2. Falling drops check nearby polar cells + other falling drops
-            for (var fi = 0; fi < fallingIndices.length; ++fi) {
+            for (var fi = 0; fi < fallingCount; ++fi) {
                 var fIdx = fallingIndices[fi]
                 var df = dropPool[fIdx]
                 if (!df.active) continue
 
                 // Against other falling drops
-                for (var fj = fi + 1; fj < fallingIndices.length; ++fj) {
+                for (var fj = fi + 1; fj < fallingCount; ++fj) {
                     var df2 = dropPool[fallingIndices[fj]]
                     if (!df2.active) continue
                     if (tryMergePair(df, df2, hub, tens, invTens, emitWaves)) {
@@ -679,10 +655,8 @@ Item {
                         for (var fdk = -1; fdk <= 1; ++fdk) {
                             var fk1 = fk + fdk
                             if (fk1 < 0 || fk1 >= numRings) continue
-                            var flist = buckets[fs * numRings + fk1]
-                            if (!flist) continue
-                            for (var fib = 0; fib < flist.length; ++fib) {
-                                var dw = dropPool[flist[fib]]
+                            for (var fNode = bucketHead[fs * numRings + fk1]; fNode !== -1; fNode = dropNext[fNode]) {
+                                var dw = dropPool[fNode]
                                 if (!dw.active) continue
                                 if (tryMergePair(df, dw, hub, tens, invTens, emitWaves)) {
                                     mergedAny = true
@@ -699,8 +673,9 @@ Item {
     }
 
     function initDroplets() {
+        if (root.width <= 10 || root.height <= 10) return
         var pool = []
-        var aspect = (root.height > 10 && root.width > 10) ? (root.width / root.height) : (16.0 / 9.0)
+        var aspect = root.width / root.height
         var hub = getHub(aspect)
         var tens = harpShader.effectiveTension
         var invTens = 1.0 / Math.max(0.55, 0.50 + tens * 0.50)
@@ -716,6 +691,7 @@ Item {
         initWaves()
         mergeTouchingDrops(hub, tens, invTens, false)
         dropsInitialized = true
+        anyDropMoving = true
         syncAllDropUniforms()
         syncAllWaveUniforms()
     }
@@ -864,7 +840,7 @@ Item {
                         var mdy = cand.y - dm.y
                         var mTouch = (dm.radius + newR) * 1.45
                         if (mdx * mdx + mdy * mdy <= mTouch * mTouch) {
-                            dm.radius = Math.min(0.0195, Math.hypot(dm.radius, newR))
+                            dm.radius = Math.min(0.0195, Math.cbrt(dm.radius * dm.radius * dm.radius + newR * newR * newR))
                             dm.cooldown = 0.0
                             break
                         }
@@ -883,15 +859,18 @@ Item {
         }
 
         // 2. Step each active droplet
+        var movingNow = false
         for (var i = 0; i < maxDrops; ++i) {
             var d = dropPool[i]
             if (!d.active) continue
 
             if (d.mode === "falling") {
+                movingNow = true
                 var prevFX = d.x
                 var prevFY = d.y
                 d.fallAge += dt
-                d.vy -= 1.55 * dt
+                var dragAir = 0.25 + 0.000018 / Math.max(1e-6, d.radius * d.radius)
+                d.vy -= (1.55 + dragAir * d.vy) * dt
                 d.vx *= Math.exp(-1.5 * dt)
                 d.x += d.vx * dt
                 d.y += d.vy * dt
@@ -919,10 +898,12 @@ Item {
                         // A) Capture spiral strand crossing check
                         var sec0 = findSector(phi0)
                         var sec1 = findSector(phi1)
-                        var sagCoeff0 = sec0.span * (0.14 + 0.09 / Math.max(0.55, 0.45 + tens * 0.55))
-                        var sagCoeff1 = sec1.span * (0.14 + 0.09 / Math.max(0.55, 0.45 + tens * 0.55))
-                        var sagR0 = r0 * (1.0 + sagCoeff0 * 4.0 * sec0.u * (1.0 - sec0.u))
-                        var sagR1 = r1 * (1.0 + sagCoeff1 * 4.0 * sec1.u * (1.0 - sec1.u))
+                        var midAng0 = getSpokeAngle(sec0.spokeIdx) + 0.5 * sec0.span
+                        var midAng1 = getSpokeAngle(sec1.spokeIdx) + 0.5 * sec1.span
+                        var sagCoeff0 = sec0.span * (0.14 + 0.09 / Math.max(0.55, 0.45 + tens * 0.55)) * (-Math.sin(midAng0))
+                        var sagCoeff1 = sec1.span * (0.14 + 0.09 / Math.max(0.55, 0.45 + tens * 0.55)) * (-Math.sin(midAng1))
+                        var sagR0 = r0 / Math.max(0.70, 1.0 + sagCoeff0 * 4.0 * sec0.u * (1.0 - sec0.u))
+                        var sagR1 = r1 / Math.max(0.70, 1.0 + sagCoeff1 * 4.0 * sec1.u * (1.0 - sec1.u))
                         var kF0 = radiusToSpiralIndex(sagR0, spacing)
                         var kF1 = radiusToSpiralIndex(sagR1, spacing)
                         var kLo = Math.ceil(Math.min(kF0, kF1))
@@ -941,8 +922,9 @@ Item {
                                 d.u = uCatch
                                 var ptCatch = spiralPoint(d.spokeIdx, d.k, d.u, tens)
                                 d.x = ptCatch.x; d.y = ptCatch.y; d.r = ptCatch.r
+                                d.prevX = d.x; d.prevY = d.y
                                 d.lastKnotK = -1
-                                var projSp = d.vy * tanCatch.ty * 0.45
+                                var projSp = (d.vx * tanCatch.tx + d.vy * tanCatch.ty) * 0.45
                                 if (Math.abs(projSp) < 0.025 || Math.random() < (0.30 + 0.45 * friction)) {
                                     d.pinned = true
                                     d.speed = 0.0
@@ -983,8 +965,9 @@ Item {
                                 d.r = r1
                                 d.x = Math.cos(catchAng) * r1
                                 d.y = Math.sin(catchAng) * r1
+                                d.prevX = d.x; d.prevY = d.y
                                 d.lastKnotK = -1
-                                var projR = d.vy * Math.sin(catchAng) * 0.45
+                                var projR = (d.vx * Math.cos(catchAng) + d.vy * Math.sin(catchAng)) * 0.45
                                 if (Math.abs(projR) < 0.025 || Math.random() < (0.30 + 0.45 * friction)) {
                                     d.pinned = true
                                     d.speed = 0.0
@@ -994,7 +977,7 @@ Item {
                                     d.speed = Math.max(-0.32, Math.min(0.32, projR))
                                 }
                                 d.vx = 0.0; d.vy = 0.0; d.fallAge = 0.0
-                                // Sudden downward (-Y) impact wave when catching onto a spiral thread
+                                // Sudden downward (-Y) impact wave when catching onto a radial thread
                                 var impactSp = Math.min(0.018, (0.0038 + 0.0085 * fallSpd) * Math.pow(d.radius / 0.008, 2.2)) * invTens
                                 spawnWave(d.x, d.y, -impactSp)
                                 continue
@@ -1005,7 +988,10 @@ Item {
                 continue
             }
 
-            // Droplets grow exclusively by combining when touching neighbors (no passive solo growth)
+            // Slow passive diffusive condensation growth on pinned beads
+            if (condRate > 0.005 && d.pinned && d.radius < 0.0095) {
+                d.radius = Math.min(0.0095, d.radius + 0.0000018 * condRate * dt / Math.max(0.0025, d.radius))
+            }
             if (d.cooldown > 0.0) {
                 d.cooldown = Math.max(0.0, d.cooldown - dt)
             }
@@ -1047,39 +1033,42 @@ Item {
                 var steepness = Math.abs(ty)
                 var downhillDir = (ty > 0.0) ? -1.0 : 1.0
 
-                // Heavy or strongly shaken drops on shallow/curved regions can detach directly
-                var hangLoad = mass * (1.0 - 0.30 * steepness) * (1.0 + localVib * 1.85)
-                var hangThresh = 1.25 + 2.15 * friction
-                if (hangLoad > hangThresh * 0.65 && (d.cooldown <= 0.0 || localVib > 0.45)) {
-                    var pDrop = Math.min(2.8, (hangLoad - hangThresh * 0.65) * 0.48) * dt
+                // Only very heavy or strongly shaken drops detach directly from pinned
+                var hangLoad = mass * (1.0 - 0.30 * steepness) * (1.0 + localVib * 1.45)
+                var hangThresh = 2.20 + 3.20 * friction
+                if (hangLoad > hangThresh * 0.85 && (d.cooldown <= 0.0 || localVib > 0.55)) {
+                    var pDrop = Math.min(1.6, (hangLoad - hangThresh * 0.85) * 0.32) * dt
                     if (Math.random() < pDrop) {
                         detachDrop(d, hub, tens)
                         continue
                     }
                 }
 
-                // Otherwise evaluate sliding depinning along the strand
-                if (steepness > 0.08 && (d.cooldown <= 0.0 || localVib > 0.38)) {
-                    var slideDrive = mass * steepness + localVib * mass * 1.40
-                    var pinThresh = (0.26 + 1.15 * friction) * (d.mode === "radial" ? 1.12 : 1.0)
-                    if (slideDrive > pinThresh * 0.42) {
-                        var pDepin = Math.min(4.0, (slideDrive - pinThresh * 0.42) * 0.55) * dt
+                // Otherwise small chance to depin and slide along the strand
+                if ((steepness > 0.10 || localVib > 0.32) && (d.cooldown <= 0.0 || localVib > 0.42)) {
+                    var slideDrive = mass * steepness + localVib * mass * 1.30
+                    var pinThresh = (0.36 + 1.25 * friction) * (d.mode === "radial" ? 1.12 : 1.0)
+                    if (slideDrive > pinThresh * 0.52) {
+                        var pDepin = Math.min(2.4, (slideDrive - pinThresh * 0.52) * 0.38) * dt
                         if (Math.random() < pDepin) {
                             d.pinned = false
-                            d.speed = downhillDir * (0.018 + 0.028 * steepness)
+                            d.speed = downhillDir * (0.018 + 0.026 * steepness)
+                            movingNow = true
                         }
                     }
                 }
                 continue
             }
 
+            movingNow = true
+
             // --- SLIDING ON RADIAL SPOKE ---
             if (d.mode === "radial") {
                 var alpha = getSpokeAngle(d.spokeIdx)
                 var sinA = Math.sin(alpha)
                 var cosA = Math.cos(alpha)
-                var gAlongR = -0.34 * sinA * (0.65 + 0.55 * Math.min(2.5, mass))
-                var dragR = (0.85 + 3.1 * friction) / (0.65 + 0.55 * Math.min(2.2, mass))
+                var gAlongR = -0.36 * sinA
+                var dragR = (0.85 + 3.1 * friction) / Math.pow(Math.max(0.25, mass), 0.67)
                 d.speed += (gAlongR - dragR * d.speed) * dt
                 d.speed = Math.max(-0.48, Math.min(0.48, d.speed))
 
@@ -1212,10 +1201,9 @@ Item {
             if (d.mode === "spiral") {
                 var tanS = spiralTangent(d.spokeIdx, d.k, d.u, tens)
                 var prevTy = tanS.ty
-                var prevSpdS = d.speed
 
-                var gAlongS = -0.34 * tanS.ty * (0.65 + 0.55 * Math.min(2.5, mass))
-                var dragS = (0.92 + 3.3 * friction) / (0.65 + 0.55 * Math.min(2.2, mass))
+                var gAlongS = -0.36 * tanS.ty
+                var dragS = (0.92 + 3.3 * friction) / Math.pow(Math.max(0.25, mass), 0.67)
                 d.speed += (gAlongS - dragS * d.speed) * dt
                 d.speed = Math.max(-0.44, Math.min(0.44, d.speed))
 
@@ -1295,12 +1283,12 @@ Item {
                     continue
                 }
 
-                // Check if drop pooled at the lowest point of a curved catenary sag
+                // Check if drop pooled at a true local minimum (d^2y/du^2 > 0) along direction of travel
                 var ptNow = spiralPoint(d.spokeIdx, d.k, d.u, tens)
                 d.x = ptNow.x; d.y = ptNow.y; d.r = ptNow.r
                 var tanNow = spiralTangent(d.spokeIdx, d.k, d.u, tens)
 
-                var hitCurveBottom = ((prevTy * tanNow.ty <= 0.0) || (prevSpdS * d.speed < 0.0)) && (Math.abs(tanNow.ty) < 0.16)
+                var hitCurveBottom = (prevTy * tanNow.ty <= 0.0) && ((tanNow.ty - prevTy) * d.speed > 0.0) && (Math.abs(tanNow.ty) < 0.16)
                 if (hitCurveBottom) {
                     var dropScoreC = mass * (0.88 + localVib * 1.85) - (0.52 + 1.25 * friction)
                     if (dropScoreC > 0.0 && Math.random() < Math.min(0.95, 0.28 + dropScoreC * 0.65)) {
@@ -1321,6 +1309,8 @@ Item {
             }
         }
 
+        root.anyDropMoving = movingNow
+
         // 3. Guaranteed transitive swept coalescence pass: touching drops ALWAYS merge!
         mergeTouchingDrops(hub, tens, invTens, true)
 
@@ -1333,25 +1323,39 @@ Item {
         initDroplets()
     }
 
-    // Physical mass-spring harmonic damping & droplet physics loop
+    onWidthChanged: {
+        if (!dropsInitialized) initDroplets()
+    }
+
+    onHeightChanged: {
+        if (!dropsInitialized) initDroplets()
+    }
+
+    // Self-throttling physical mass-spring harmonic damping & droplet physics loop
     Timer {
-        interval: 16
+        id: physicsTimer
+        property double lastMs: Date.now()
+        interval: (root.audioActivity > 0.02 || root.anyDropMoving || root.pluckAmplitude > 0.0005 || root.beatImpulse > 0.0005) ? 16 : 66
         running: root.visible
         repeat: true
         onTriggered: {
+            var now = Date.now()
+            var dt = Math.min(0.05, Math.max(0.001, (now - lastMs) * 0.001))
+            lastMs = now
+
             if (root.pluckAmplitude > 0.0005) {
-                root.pluckAmplitude = root.pluckAmplitude * Math.exp(-3.2 * 0.016)
+                root.pluckAmplitude = root.pluckAmplitude * Math.exp(-3.2 * dt)
             } else if (root.pluckAmplitude !== 0.0) {
                 root.pluckAmplitude = 0.0
             }
 
             if (root.beatImpulse > 0.0005) {
-                root.beatImpulse = root.beatImpulse * Math.exp(-4.8 * 0.016)
+                root.beatImpulse = root.beatImpulse * Math.exp(-4.8 * dt)
             } else if (root.beatImpulse !== 0.0) {
                 root.beatImpulse = 0.0
             }
 
-            root.stepDroplets(0.016)
+            root.stepDroplets(dt)
         }
     }
 
@@ -1363,7 +1367,14 @@ Item {
         renderStrategy: Canvas.Immediate
         property var gridBytes: null
 
+        onAvailableChanged: {
+            if (available && root.dropsInitialized) {
+                requestPaint()
+            }
+        }
+
         onPaint: {
+            if (!available) return
             var ctx = getContext("2d")
             if (!ctx) return
             ctx.fillStyle = "#000000"
@@ -1382,6 +1393,230 @@ Item {
                     }
                 }
             }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Backdrop Image Loader, Concept Snapshot & One-Shot 2-Pass Gaussian Blur
+    // ------------------------------------------------------------------------
+    readonly property var bundledBackdrops: [
+        "backdrops/moonlit_canopy.jpg",
+        "backdrops/golden_meadow.jpg",
+        "backdrops/emerald_moss.jpg",
+        "backdrops/twilight_lotus.jpg"
+    ]
+    readonly property var snapshotConceptFiles: [
+        "LiquidNeonAbyss.qml",
+        "LivingPetriDish.qml",
+        "TranquilKoiSanctuary.qml",
+        "CosmicGravitationalSandbox.qml",
+        "SynthwaveMegacity.qml",
+        "RealtimeEphemerisBiome.qml",
+        "",
+        "AnalogTelemetryConsole.qml",
+        "EmbossedGlyphMatrix.qml"
+    ]
+    property string snapshotGrabUrl: ""
+    property bool backdropFallbackActive: false
+
+    function sanitizeBackdropUrl(raw) {
+        if (!raw || typeof raw !== "string") return ""
+        var s = raw.trim()
+        if (s.length === 0) return ""
+        if (s.indexOf("..") !== -1) return ""
+        var lower = s.toLowerCase()
+        if (lower.indexOf("http:") === 0 || lower.indexOf("https:") === 0 ||
+            lower.indexOf("ftp:") === 0 || lower.indexOf("qrc:") === 0 ||
+            lower.indexOf("data:") === 0 || lower.indexOf("image:") === 0) {
+            return ""
+        }
+        var pathOnly = lower.indexOf("file://") === 0 ? s.substring(7) : s
+        if (pathOnly.indexOf("/dev/") === 0 || pathOnly.indexOf("/proc/") === 0 || pathOnly.indexOf("/sys/") === 0) {
+            return ""
+        }
+        var extOk = /\.(png|jpe?g|webp|bmp)$/i.test(pathOnly)
+        if (!extOk) return ""
+        return (s.indexOf("file://") === 0) ? s : ("file://" + s)
+    }
+
+    readonly property string resolvedBackdropSource: {
+        if (root.backdropMode === 1) {
+            var idx = Math.max(0, Math.min(bundledBackdrops.length - 1, root.backdropPreset))
+            return Qt.resolvedUrl(bundledBackdrops[idx])
+        }
+        if (root.backdropMode === 2) {
+            if (!root.backdropFallbackActive) {
+                var clean = sanitizeBackdropUrl(root.backdropUrl)
+                if (clean.length > 0) return clean
+            }
+            return Qt.resolvedUrl(bundledBackdrops[0])
+        }
+        if (root.backdropMode === 3 && root.snapshotGrabUrl.length > 0) {
+            return root.snapshotGrabUrl
+        }
+        return ""
+    }
+
+    readonly property bool backdropActive: root.backdropMode > 0 &&
+        backdropImage.status === Image.Ready &&
+        backdropImage.implicitWidth > 0 &&
+        backdropImage.implicitHeight > 0
+
+    onBackdropModeChanged: {
+        backdropFallbackActive = false
+        if (backdropMode === 3) triggerConceptSnapshot()
+        else snapshotLoader.active = false
+    }
+    onBackdropUrlChanged: {
+        backdropFallbackActive = false
+    }
+    onBackdropConceptIdChanged: {
+        if (backdropMode === 3) triggerConceptSnapshot()
+    }
+
+    function triggerConceptSnapshot() {
+        var cid = root.backdropConceptId
+        if (cid < 1 || cid > 9 || cid === 7) cid = 6
+        snapshotLoader.source = Qt.resolvedUrl(snapshotConceptFiles[cid - 1])
+        snapshotLoader.active = true
+        snapshotWarmupTimer.restart()
+    }
+
+    Loader {
+        id: snapshotLoader
+        width: 640
+        height: 360
+        visible: true
+        opacity: 0.001
+        active: false
+        asynchronous: false
+        onLoaded: {
+            if (item) {
+                if ("simTime" in item) item.simTime = 8.0
+                if ("bass" in item) item.bass = 0.25
+                if ("mids" in item) item.mids = 0.20
+                if ("treble" in item) item.treble = 0.20
+                snapshotWarmupTimer.restart()
+            }
+        }
+    }
+
+    Timer {
+        id: snapshotWarmupTimer
+        interval: 80
+        repeat: false
+        onTriggered: {
+            if (snapshotLoader.item && snapshotLoader.status === Loader.Ready) {
+                snapshotLoader.item.grabToImage(function(result) {
+                    if (result && result.url) {
+                        root.snapshotGrabUrl = result.url
+                    }
+                    snapshotLoader.active = false
+                    snapshotLoader.source = ""
+                }, Qt.size(640, 360))
+            } else {
+                snapshotLoader.active = false
+                snapshotLoader.source = ""
+            }
+        }
+    }
+
+    Rectangle {
+        id: fallbackTex1x1
+        width: 1
+        height: 1
+        color: "#000000"
+        visible: true
+        opacity: 0.001
+    }
+
+    Image {
+        id: backdropImage
+        visible: true
+        opacity: 0.001
+        asynchronous: true
+        cache: false
+        sourceSize: Qt.size(1920, 1080)
+        source: root.resolvedBackdropSource
+        onStatusChanged: {
+            if (status === Image.Ready) {
+                blurScheduleTimer.step = 0
+                blurScheduleTimer.restart()
+            } else if (status === Image.Error && root.backdropMode === 2 && !root.backdropFallbackActive) {
+                // Graceful fallback to bundled preset on invalid/unreadable local image
+                root.backdropFallbackActive = true
+            }
+        }
+    }
+
+    ShaderEffectSource {
+        id: backdropSharpSource
+        sourceItem: root.backdropActive ? backdropImage : fallbackTex1x1
+        hideSource: false
+        live: false
+        smooth: true
+        mipmap: false
+    }
+
+    ShaderEffect {
+        id: blurPassH
+        width: 320
+        height: 180
+        visible: true
+        opacity: 0.001
+        property vector2d u_texel_step: Qt.vector2d(2.0 / 320.0, 0.0)
+        property var u_src: backdropSharpSource
+        vertexShader: Qt.resolvedUrl("shaders/blur.vert.qsb")
+        fragmentShader: Qt.resolvedUrl("shaders/blur.frag.qsb")
+    }
+
+    ShaderEffectSource {
+        id: blurHSource
+        sourceItem: blurPassH
+        hideSource: false
+        live: false
+        smooth: true
+        mipmap: false
+    }
+
+    ShaderEffect {
+        id: blurPassV
+        width: 320
+        height: 180
+        visible: true
+        opacity: 0.001
+        property vector2d u_texel_step: Qt.vector2d(0.0, 2.0 / 180.0)
+        property var u_src: blurHSource
+        vertexShader: Qt.resolvedUrl("shaders/blur.vert.qsb")
+        fragmentShader: Qt.resolvedUrl("shaders/blur.frag.qsb")
+    }
+
+    ShaderEffectSource {
+        id: blurVSource
+        sourceItem: blurPassV
+        hideSource: false
+        live: false
+        smooth: true
+        mipmap: false
+    }
+
+    Timer {
+        id: blurScheduleTimer
+        property int step: 0
+        interval: 16
+        repeat: true
+        running: false
+        onTriggered: {
+            if (root.width <= 10 || root.height <= 10) return
+            if (step === 0) {
+                backdropSharpSource.scheduleUpdate()
+            } else if (step === 1) {
+                blurHSource.scheduleUpdate()
+            } else if (step === 2) {
+                blurVSource.scheduleUpdate()
+                stop()
+            }
+            step++
         }
     }
 
@@ -1427,9 +1662,9 @@ Item {
         property real u_pluck_amplitude: effectivePluck
         property real u_dew_density: root.dewDensity
         property real u_chromatic_dispersion: root.chromaticDispersion
-        property real u_shatter_progress: root.shatterProgress
-        property real u_pad1: root.beatImpulse
-        property real u_pad2: root.audioActivity
+        property real u_harm_phase1: root.modPos(root.simTime * 34.0, 6.28318530)
+        property real u_beat_impulse: root.beatImpulse
+        property real u_harm_phase2: root.modPos(root.simTime * 68.0, 6.28318530)
 
         // 16 Falling Droplet slots (xy = screen-space pos, z = radius <=0 inactive, w = fallSpeed)
         property vector4d u_fall0: Qt.vector4d(0, 0, -1, 0)
@@ -1459,6 +1694,15 @@ Item {
 
         // Polar spatial grid texture for 300+ on-web physical droplets
         property var u_drop_grid: dropGridSource
+        // Sharp & 320x180 Gaussian-blurred backdrop textures + params
+        property var u_backdrop_tex: backdropSharpSource
+        property var u_backdrop_blur: blurVSource
+        property vector4d u_backdrop_params: Qt.vector4d(
+            root.backdropActive ? 1.0 : 0.0,
+            Math.max(0.20, Math.min(1.0, root.backdropDim)),
+            root.backdropActive ? (backdropImage.implicitWidth / Math.max(1.0, backdropImage.implicitHeight)) : 1.7778,
+            0.0
+        )
 
         vertexShader: Qt.resolvedUrl("shaders/harp.vert.qsb")
         fragmentShader: Qt.resolvedUrl("shaders/harp.frag.qsb")

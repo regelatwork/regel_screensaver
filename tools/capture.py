@@ -442,6 +442,15 @@ Item {{
         property var currentHarpPalette: palettes.harpPalettes[0]
         property real harpDewDensity: 0.75
         property real harpTension: 1.0
+        property real harpCondensationRate: 0.35
+        property real harpSilkFriction: 0.65
+        property real harpVibrationSensitivity: 0.55
+        property real harpChromaticDispersion: 0.85
+        property int harpBackdropMode: 1
+        property int harpBackdropPreset: 0
+        property string harpBackdropUrl: ""
+        property real harpBackdropDim: 0.58
+        property int harpBackdropConcept: 6
         property var currentConsolePalette: palettes.consolePalettes[0]
         property var currentGlyphPalette: palettes.glyphPalettes[0]
         property real glyphScrollSpeed: 1.2

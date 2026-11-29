@@ -29,9 +29,9 @@ layout(std140, binding = 0) uniform buf {
     float u_pluck_amplitude;     // 232..235 (Damped string displacement)
     float u_dew_density;         // 236..239 (Dew droplet condensation coverage)
     float u_chromatic_dispersion;// 240..243 (Prismatic rainbow index)
-    float u_shatter_progress;    // 244..247 (Shatter / repair progress)
-    float u_pad1;                // 248..251 (Damped beat impulse)
-    float u_pad2;                // 252..255 (Gated audio activity 0..1)
+    float u_harm_phase1;         // 244..247 (64-bit pre-wrapped t*34.0 phase mod TAU)
+    float u_beat_impulse;        // 248..251 (Damped beat impulse)
+    float u_harm_phase2;         // 252..255 (64-bit pre-wrapped t*68.0 phase mod TAU)
     // 16 Falling Droplet slots (256..511, 16-byte aligned)
     // xy = screen-space pos, z = radius (<=0 inactive), w = fallSpeed
     vec4 u_fall0;
@@ -58,10 +58,16 @@ layout(std140, binding = 0) uniform buf {
     vec4 u_wave3;
     vec4 u_wave4;
     vec4 u_wave5;
+    // Backdrop image parameters (608..623, 16-byte aligned)
+    // x = hasBackdrop (0..1), y = dimFactor, z = texAspect, w = reserved
+    vec4 u_backdrop_params;
 };
 
 // 80x32 Polar Spatial Grid Data Texture (20 spokes x 4 slots x 32 rings)
 layout(binding = 1) uniform sampler2D u_drop_grid;
+// Sharp backdrop source for dewdrop ball-lens refraction & 320x180 Gaussian-blurred backdrop
+layout(binding = 2) uniform sampler2D u_backdrop_tex;
+layout(binding = 3) uniform sampler2D u_backdrop_blur;
 
 const float PI = 3.14159265;
 const float TAU = 6.28318530;
@@ -147,8 +153,10 @@ vec2 getGridDropPos(float s, float k, int slot, float param, float spacing, floa
         float a1 = getSpokeAngle(mod(s + 1.0, NUM_RADIALS));
         float span = max(0.08, mod(a1 - a0 + TAU, TAU));
         float ang = a0 + param * span;
+        float midAng = a0 + 0.5 * span;
         float sagC = span * (0.14 + 0.09 / max(0.55, 0.45 + tension * 0.55));
-        float rDrop = spiralIndexToRadius(k, spacing) / (1.0 + sagC * 4.0 * param * (1.0 - param));
+        float signedSag = -sin(midAng) * sagC;
+        float rDrop = spiralIndexToRadius(k, spacing) * (1.0 + signedSag * 4.0 * param * (1.0 - param));
         return vec2(cos(ang), sin(ang)) * rDrop;
     }
 }
@@ -182,24 +190,47 @@ vec2 evalWindOffset(vec2 pos, float t, float tension) {
     return sway * tetherMask * invTension;
 }
 
+// --- Aspect-Cover UV Mapping (Qt RHI top-left (0,0), +Y up pScreen) ---
+vec2 coverUv(vec2 p, float screenAspect, float texAspect) {
+    vec2 uv;
+    float ta = max(0.2, texAspect);
+    if (screenAspect > ta) {
+        uv.x = p.x / screenAspect + 0.5;
+        uv.y = 0.5 - p.y * (ta / screenAspect);
+    } else {
+        uv.x = 0.5 + p.x / ta;
+        uv.y = 0.5 - p.y;
+    }
+    return clamp(uv, 0.002, 0.998);
+}
+
 // --- Moonlit Canopy / Architectural Void Backdrop ---
 // Also sampled by dewdrops for realistic inverted dielectric refraction!
 vec3 evalBackdrop(vec2 pos, float t, float aspect) {
     float rLen = length(pos);
     float vig = clamp(1.12 - rLen * 0.62, 0.15, 1.0);
+    if (u_backdrop_params.x > 0.01) {
+        vec3 texCol = texture(u_backdrop_blur, coverUv(pos, aspect, u_backdrop_params.z)).rgb;
+        texCol *= vig * u_backdrop_params.y;
+        if (u_backdrop_params.x >= 0.99) {
+            return texCol;
+        }
+        vec3 procCol = u_color_void.rgb * vig;
+        return mix(procCol, texCol, u_backdrop_params.x);
+    }
     vec3 col = u_color_void.rgb * vig;
 
     // Soft upper-left moonlight atmospheric wash
     vec2 moonPos = vec2(-0.52 * aspect, 0.44);
     float moonDist = length(pos - moonPos);
     float moonHalo = exp(-moonDist * 1.55);
-    col += mix(u_color_silk.rgb, u_color_resonance.rgb, 0.45) * moonHalo * 0.11;
+    col += mix(u_color_silk.rgb, u_color_resonance.rgb, 0.45) * moonHalo * 0.18;
 
     // Subtle shifting moonlit mist shafts
     float shaftCoord = pos.x * 2.8 - pos.y * 2.1;
     float shaft = 0.5 + 0.5 * sin(shaftCoord + sin(wrapPhase(t * 0.13)) * 0.8);
     float shaftNoise = 0.5 + 0.5 * noise2D(pos * 1.8 + vec2(mod(t * 0.05, 256.0), 0.0));
-    col += u_color_silk.rgb * pow(shaft, 3.0) * shaftNoise * moonHalo * 0.065;
+    col += u_color_silk.rgb * pow(shaft, 3.0) * shaftNoise * moonHalo * 0.09;
 
     // Out-of-focus distant moonlit canopy bokeh orbs (gives depth & rich dewdrop refraction)
     vec3 bokeh = vec3(0.0);
@@ -216,7 +247,7 @@ vec3 evalBackdrop(vec2 pos, float t, float aspect) {
         float disc = smoothstep(bRad, bRad * 0.25, d);
         float rim = smoothstep(bRad, bRad * 0.72, d) * smoothstep(bRad * 0.45, bRad * 0.85, d);
         vec3 bTint = mix(u_color_dew.rgb, u_color_silk.rgb, hash11(fi * 11.9));
-        bokeh += bTint * (disc * 0.022 + rim * 0.015);
+        bokeh += bTint * (disc * 0.062 + rim * 0.042);
     }
     col += bokeh;
 
@@ -224,8 +255,10 @@ vec3 evalBackdrop(vec2 pos, float t, float aspect) {
 }
 
 // --- Evaluate Optical Prism Dewdrop ---
-// Returns vec4(rgb, alpha) so droplets sit with real 3D volume over the silk
-vec4 evalDewdrop(vec2 p, vec2 dropCenter, float dropRadius, vec2 mouseVec, float t, float aspect, float px, float fallStretch) {
+// Returns vec4(bodyRgb, bodyAlpha) and outputs additive halo+star glow separately
+// so the droplet body refracts cleanly without self-luminous double-add!
+vec4 evalDewdrop(vec2 p, vec2 dropCenter, float dropRadius, vec2 mouseVec, float t, float aspect, float px, float fallStretch, out vec3 glowOut) {
+    glowOut = vec3(0.0);
     vec2 rel = p - dropCenter;
     if (fallStretch > 0.001) {
         // Subtle teardrop elongation along gravity while falling
@@ -244,8 +277,8 @@ vec4 evalDewdrop(vec2 p, vec2 dropCenter, float dropRadius, vec2 mouseVec, float
     float outAlpha = 0.0;
 
     // Soft micro-caustic halo outside the droplet (subtle in silence, sparkles on treble)
-    float halo = exp(-dDrop / max(dropRadius * 1.15, 0.002)) * (0.09 + u_treble * 0.35);
-    outCol += u_color_dew.rgb * halo;
+    float halo = exp(-dDrop / max(dropRadius * 1.15, 0.002)) * (0.04 + u_treble * 0.28);
+    glowOut += u_color_dew.rgb * halo;
 
     if (dDrop < dropRadius + px * 1.5) {
         float aa = max(px * 1.25, 0.0007);
@@ -256,15 +289,14 @@ vec4 evalDewdrop(vec2 p, vec2 dropCenter, float dropRadius, vec2 mouseVec, float
         float nz = sqrt(1.0 - r2);
         vec3 N = vec3(n2, nz);
 
-        // Inverted spherical refraction of the moonlit backdrop with RGB chromatic dispersion
-        float disp = 0.022 * u_chromatic_dispersion;
+        // Single-tap inverted spherical refraction with analytical RGB chromatic dispersion
         vec2 refrBase = dropCenter - n2 * dropRadius * 5.5;
-        vec3 refracted;
-        refracted.r = evalBackdrop(refrBase + n2 * disp * 1.0, t, aspect).r;
-        refracted.g = evalBackdrop(refrBase, t, aspect).g;
-        refracted.b = evalBackdrop(refrBase - n2 * disp * 1.3, t, aspect).b;
-        // Darkened glass interior + slight tint
-        vec3 interior = refracted * 1.35 + u_color_void.rgb * 0.25;
+        vec3 bgRefr = (u_backdrop_params.x > 0.01)
+            ? mix(evalBackdrop(refrBase, t, aspect), texture(u_backdrop_tex, coverUv(refrBase, aspect, u_backdrop_params.z)).rgb * (0.45 + 0.55 * u_backdrop_params.y), u_backdrop_params.x)
+            : evalBackdrop(refrBase, t, aspect);
+        float dispShift = 0.22 * u_chromatic_dispersion * (n2.x - n2.y);
+        vec3 refracted = max(vec3(0.0), bgRefr * vec3(1.0 + dispShift, 1.0, 1.0 - dispShift));
+        vec3 interior = refracted * 1.28 + ((u_backdrop_params.x > 0.01) ? vec3(0.02) : u_color_void.rgb * 0.18);
 
         // Primary moonlight direction (upper-left)
         vec3 lightMoon = normalize(vec3(-0.55, 0.65, 0.52));
@@ -274,7 +306,7 @@ vec4 evalDewdrop(vec2 p, vec2 dropCenter, float dropRadius, vec2 mouseVec, float
         // Focused internal caustic crescent on the opposite (bottom-right) side of the drop!
         vec2 causticDir = normalize(vec2(0.55, -0.65));
         float causticAlign = max(0.0, dot(n2, causticDir));
-        float causticBand = pow(causticAlign, 2.2) * smoothstep(0.14, 0.86, sqrt(r2)) * smoothstep(1.0, 0.80, sqrt(r2));
+        float causticBand = pow(causticAlign, 2.4) * smoothstep(0.18, 0.86, sqrt(r2)) * smoothstep(1.0, 0.82, sqrt(r2));
 
         // Chromatic prism spectrum along the caustic crescent
         vec3 prism;
@@ -282,21 +314,20 @@ vec4 evalDewdrop(vec2 p, vec2 dropCenter, float dropRadius, vec2 mouseVec, float
         prism.g = 0.5 + 0.5 * sin(n2.x * 5.8 + n2.y * 2.6 + 2.094);
         prism.b = 0.5 + 0.5 * sin(n2.x * 5.8 + n2.y * 2.6 + 4.188);
         vec3 causticTint = mix(u_color_dew.rgb, prism * 0.95 + u_color_dew.rgb * 0.45, u_chromatic_dispersion * 0.78);
-        vec3 internalCaustic = causticTint * causticBand * (1.25 + u_treble * 1.1);
+        vec3 internalCaustic = causticTint * causticBand * (1.05 + u_treble * 1.0);
 
-        // Dielectric Fresnel Rim (water n=1.333 -> R0 ~= 0.02)
-        float fresnel = 0.02 + 0.98 * pow(1.0 - nz, 4.0);
-        vec3 rimColor = mix(u_color_silk.rgb, u_color_dew.rgb, 0.48) * fresnel * 0.95;
+        // Dielectric Fresnel Rim (water n=1.333 -> R0 ~= 0.02, Schlick exponent 5)
+        float fresnel = 0.02 + 0.98 * pow(1.0 - nz, 5.0);
+        vec3 rimColor = mix(u_color_silk.rgb, u_color_dew.rgb, 0.45) * fresnel * 0.90;
 
         // Crisp pinpoint specular highlights (Blinn-Phong)
         vec3 V = vec3(0.0, 0.0, 1.0);
         vec3 H1 = normalize(lightMoon + V);
         vec3 H2 = normalize(lightPtr + V);
-        float specMoon = pow(max(0.0, dot(N, H1)), 88.0) * 1.55;
-        float specPtr = pow(max(0.0, dot(N, H2)), 60.0) * (0.32 + u_treble * 0.85);
+        float specMoon = pow(max(0.0, dot(N, H1)), 96.0) * 1.55;
+        float specPtr = pow(max(0.0, dot(N, H2)), 64.0) * (0.28 + u_treble * 0.80);
 
-        vec3 dropSurface = interior + internalCaustic + rimColor + vec3(1.0, 0.99, 0.97) * (specMoon + specPtr);
-        outCol = mix(outCol, dropSurface, dropMask);
+        outCol = interior + internalCaustic + rimColor + vec3(1.0, 0.99, 0.97) * (specMoon + specPtr);
         outAlpha = dropMask * 0.92;
     }
 
@@ -305,11 +336,37 @@ vec4 evalDewdrop(vec2 p, vec2 dropCenter, float dropRadius, vec2 mouseVec, float
         vec2 glintOff = rel - vec2(-0.34, 0.40) * dropRadius;
         float gx = exp(-abs(glintOff.x) * 420.0) * exp(-abs(glintOff.y) * 95.0);
         float gy = exp(-abs(glintOff.y) * 420.0) * exp(-abs(glintOff.x) * 95.0);
-        float star = (gx + gy) * smoothstep(0.0072, 0.011, dropRadius) * (0.28 + u_treble * 0.65);
-        outCol += mix(vec3(1.0), u_color_dew.rgb, 0.25) * star;
+        float star = (gx + gy) * smoothstep(0.0072, 0.011, dropRadius) * (0.24 + u_treble * 0.65);
+        glowOut += mix(vec3(1.0), u_color_dew.rgb, 0.25) * star;
     }
 
     return vec4(outCol, outAlpha);
+}
+
+// --- Fast Procedural 3D Micro-Dew Bead (zero extra texture fetches) ---
+vec4 evalMicroBead(vec2 rel, float bRad, float px, vec3 bgColor) {
+    float d2 = dot(rel, rel);
+    float maxR = bRad + px * 1.2;
+    if (d2 > maxR * maxR) {
+        return vec4(0.0);
+    }
+    float d = sqrt(d2);
+    float aa = max(px * 0.9, 0.0005);
+    float mask = smoothstep(bRad + aa, bRad - aa, d);
+    vec2 n2 = rel / max(bRad, 0.0004);
+    float r2 = clamp(dot(n2, n2), 0.0, 0.999);
+    float nz = sqrt(1.0 - r2);
+    vec3 N = vec3(n2, nz);
+
+    vec3 interior = bgColor * 0.55 + mix(u_color_dew.rgb, u_color_silk.rgb, 0.45) * (0.07 + 0.16 * max(0.0, n2.x - n2.y));
+    float caustic = pow(max(0.0, dot(n2, normalize(vec2(0.55, -0.65)))), 2.4) * smoothstep(0.25, 0.88, sqrt(r2));
+    float fresnel = 0.02 + 0.98 * pow(1.0 - nz, 4.5);
+    vec3 rim = mix(u_color_silk.rgb, u_color_dew.rgb, 0.45) * fresnel * 0.78;
+    vec3 H = normalize(normalize(vec3(-0.55, 0.65, 0.52)) + vec3(0.0, 0.0, 1.0));
+    float spec = pow(max(0.0, dot(N, H)), 64.0) * (1.35 + u_treble * 0.55);
+
+    vec3 col = interior + u_color_dew.rgb * caustic * (0.65 + u_treble * 0.6) + rim + vec3(1.0, 0.99, 0.97) * spec;
+    return vec4(col, mask * 0.88);
 }
 
 void main() {
@@ -348,7 +405,7 @@ void main() {
     float spiralSpacing = 0.028 * (0.92 + u_tension * 0.08);
     float angleStep = TAU / NUM_RADIALS;
 
-    // Static droplet weight sag via O(1) polar-grid neighborhood lookup (C-smooth, fold-free)
+    // Static droplet weight sag via O(1) polar-grid neighborhood lookup (3x3x4 max, early-out empty pairs)
     float invTens = 1.0 / max(0.55, 0.50 + u_tension * 0.50);
     float elasticDispY = 0.0;
     vec2 preHub = p - hub;
@@ -359,22 +416,26 @@ void main() {
         float preK = clamp(floor(radiusToSpiralIndex(preR, spiralSpacing)), 0.0, 31.0);
         for (int ds = -1; ds <= 1; ++ds) {
             float sc = mod(preS + float(ds) + NUM_RADIALS, NUM_RADIALS);
-            for (int dk = -2; dk <= 2; ++dk) {
+            for (int dk = -1; dk <= 1; ++dk) {
                 float kc = preK + float(dk);
                 if (kc < 0.0 || kc > 31.0) continue;
                 for (int sl = 0; sl < 4; ++sl) {
                     vec4 tex = texture(u_drop_grid, (vec2(sc * 4.0 + float(sl), kc) + 0.5) / vec2(80.0, 32.0));
+                    if (tex.g <= 0.002 && (sl == 0 || sl == 2)) {
+                        ++sl; // slot 0/2 empty implies slot 1/3 is also empty
+                        continue;
+                    }
                     if (tex.g <= 0.25) continue; // only drops > 0.005 produce noticeable sag
                     float dropR = tex.g * 0.020;
                     vec2 dLocal = getGridDropPos(sc, kc, sl, tex.r, spiralSpacing, u_tension);
                     vec2 sDiff = preHub - dLocal;
                     float d2 = dot(sDiff, sDiff);
-                    if (d2 > 0.004225) continue; // 0.065^2 smooth compact support
+                    if (d2 > 0.001024) continue; // 0.032^2 tight strand-local support
                     float d = sqrt(d2);
                     float rNormDrop = dropR / 0.010;
                     float mSag = rNormDrop * rNormDrop * rNormDrop;
                     float sagPeak = min(0.0085, 0.0028 * mSag) * invTens;
-                    float wSmooth = smoothstep(0.065, 0.0, d);
+                    float wSmooth = smoothstep(0.032, 0.0, d);
                     elasticDispY -= sagPeak * wSmooth * wSmooth;
                 }
             }
@@ -423,9 +484,12 @@ void main() {
     // Backspace Harmonic Dampener: mutes vibrations when vortexSpeed < 0
     float dampFactor = (u_vortex_speed < 0.0) ? clamp(1.0 + u_vortex_speed * 1.5, 0.05, 1.0) : 1.0;
 
-    // Keystroke coordinate in screen space
+    // Keystroke & pluck coordinates in screen space
     vec2 keyVec = vec2(u_keystroke_pos.x - 0.5, 0.5 - u_keystroke_pos.y) * vec2(aspect, 1.0);
     float keyAngle = atan(keyVec.y - hub.y, keyVec.x - hub.x);
+    vec2 pluckVec = vec2(u_pluck_point.x - 0.5, 0.5 - u_pluck_point.y) * vec2(aspect, 1.0);
+    float pluckDist = length(pScreen - pluckVec);
+    float mousePluck = (u_pluck_amplitude > 0.0005) ? exp(-pluckDist * 6.5) * u_pluck_amplitude : 0.0;
 
     // Standing wave envelope along radial length
     float rMax = 1.25;
@@ -433,19 +497,17 @@ void main() {
     float fundamentalWave = sin(rNorm * PI);
     float secondHarmonic = sin(rNorm * TAU);
 
-    // Find closest radial spoke (check 3 neighbors to cleanly handle jitter & vibration!)
+    // Find closest radial spoke (check 5 neighbors to cleanly handle jitter & vibration!)
     float bestRadialDist = 10.0;
     float bestSignedDist = 10.0;
     float bestSpokeAngle = 0.0;
-    float bestSpokeIdx = 0.0;
     float bestWaveSway = 0.0;
     float bestKeyPluck = 0.0;
 
     // Track the two spokes bracketing phi for exact catenary span
-    float leftSpokeAngle = 0.0;
-    float rightSpokeAngle = 0.0;
     float minPosDiff = 10.0;
     float minNegDiff = 10.0;
+    float rightSpokeAngle = 0.0;
 
     for (int offset = -2; offset <= 2; ++offset) {
         float idx = mod(approxIdx + float(offset) + NUM_RADIALS, NUM_RADIALS);
@@ -458,34 +520,35 @@ void main() {
         }
         if (dAng < 0.0 && -dAng < minNegDiff) {
             minNegDiff = -dAng;
-            leftSpokeAngle = sAngle;
         }
 
         // Signed perpendicular distance from sample point to radial ray (NO abs() folding!)
         float signedDist = r * sin(dAng);
 
         // Localized keystroke pluck
-        float angleDistKey = abs(angleDiff(sAngle, keyAngle));
-        float keyPluck = exp(-pow(angleDistKey * 3.5, 2.0)) * u_keystroke_energy;
-
-        // Localized mouse pluck
-        float mouseDist = length(pScreen - mouseVec);
-        float mousePluck = exp(-mouseDist * 6.5) * u_pluck_amplitude;
+        float keyPluck = 0.0;
+        if (u_keystroke_energy > 0.0005) {
+            float angleDistKey = abs(angleDiff(sAngle, keyAngle));
+            keyPluck = exp(-pow(angleDistKey * 3.5, 2.0)) * u_keystroke_energy;
+        }
 
         // Subtle, slow idle relaxation ripple traveling down occasional threads
         float relaxPhase = mod(t * 0.42 + idx * 1.91, 9.0);
         float relaxPulse = exp(-pow((r - relaxPhase * 0.22) * 5.5, 2.0)) * exp(-relaxPhase * 0.35);
         float idleRelax = sin(wrapPhase(r * 10.0 - t * 2.2 + idx)) * relaxPulse * 0.0018 * fundamentalWave;
 
-        // Audio-reactive standing wave antinodes (strictly 0 when u_bass == 0)
-        float bassWave = sin(wrapPhase(r * 18.0 - t * 13.0 + idx * 0.7)) * fundamentalWave * (u_bass * 0.011 + u_pad1 * 0.004);
+        // Audio-reactive standing wave antinodes (strictly 0 when silent)
+        float bassAmp = u_bass * 0.011 + u_beat_impulse * 0.004;
+        float bassWave = (bassAmp > 0.0001)
+            ? sin(wrapPhase(r * 18.0 - t * 13.0 + idx * 0.7)) * fundamentalWave * bassAmp
+            : 0.0;
 
-        // Plucked string transverse harmonic oscillation (fundamental + 2nd harmonic)
+        // Plucked string transverse harmonic oscillation (64-bit pre-wrapped phases)
         float pluckAmp = keyPluck + mousePluck;
-        float pluckWave = (
-            fundamentalWave * sin(wrapPhase(t * 34.0 + idx * 1.3)) * 0.013 +
-            secondHarmonic * sin(wrapPhase(t * 68.0 + idx * 2.1)) * 0.005
-        ) * pluckAmp;
+        float pluckWave = (pluckAmp > 0.0001) ? (
+            fundamentalWave * sin(wrapPhase(u_harm_phase1 + idx * 1.3)) * 0.013 +
+            secondHarmonic * sin(wrapPhase(u_harm_phase2 + idx * 2.1)) * 0.005
+        ) * pluckAmp : 0.0;
 
         float totalSway = (idleRelax + bassWave + pluckWave) * dampFactor;
         float dRadial = abs(signedDist - totalSway);
@@ -494,24 +557,24 @@ void main() {
             bestRadialDist = dRadial;
             bestSignedDist = signedDist;
             bestSpokeAngle = sAngle;
-            bestSpokeIdx = idx;
             bestWaveSway = totalSway;
             bestKeyPluck = keyPluck;
         }
     }
 
     // Gossamer silk thread thickness (delicate, screen-resolution aware)
-    float radialCore = max(px * 0.78, 0.00085 * (0.85 + u_tension * 0.15));
-    float radialSilk = smoothstep(radialCore * 2.1, radialCore * 0.25, bestRadialDist);
+    float radialCore = max(px * 0.72, 0.00075 * (0.85 + u_tension * 0.15));
+    float radialSilk = smoothstep(radialCore * 2.0, radialCore * 0.25, bestRadialDist);
     // Slight fade in very center knot so spokes don't pile into a blown-out white star
     radialSilk *= smoothstep(0.006, 0.032, r);
 
-    // Subtle directional moonlight sheen along the radial tangent
+    // Physical anisotropic silk fiber glint (brightest when moonlight is perpendicular to fiber tangent)
+    vec2 moonDir2D = normalize(vec2(-0.55, 0.65));
     vec2 spokeDir = vec2(cos(bestSpokeAngle), sin(bestSpokeAngle));
-    float radialSheen = 0.65 + 0.35 * abs(dot(spokeDir, normalize(vec2(-0.55, 0.65))));
+    float radialSheen = 0.22 + 0.78 * pow(1.0 - abs(dot(spokeDir, moonDir2D)), 2.0);
 
     // Physical string vibration glow & soft harmonic motion-blur envelope
-    float activeVib = (abs(bestWaveSway) * 55.0 + bestKeyPluck * 1.2 + u_mids * 0.55 + u_pad1 * 0.35) * dampFactor;
+    float activeVib = (abs(bestWaveSway) * 55.0 + bestKeyPluck * 1.2 + u_mids * 0.55 + u_beat_impulse * 0.35) * dampFactor;
     float stringBlur = exp(-abs(bestSignedDist) / (abs(bestWaveSway) * 1.3 + 0.0018)) * clamp(activeVib * 0.28, 0.0, 0.65);
     vec3 radialResonance = u_color_resonance.rgb * (radialSilk * activeVib * 0.85 + stringBlur * 0.45);
 
@@ -521,14 +584,18 @@ void main() {
     float spanAngle = max(0.08, minPosDiff + minNegDiff);
     float sectorT = clamp(minPosDiff / spanAngle, 0.0, 1.0); // 0 at right spoke, 1 at left spoke
 
-    // True span-proportional catenary sag: sags deepest at midpoint (sectorT = 0.5)
+    // Gravity-consistent polar catenary sag: lower-half arcs sag outward (+r, -Y) rather than upward!
+    float midSectorAng = rightSpokeAngle + 0.5 * spanAngle;
     float catenaryArc = 4.0 * sectorT * (1.0 - sectorT);
     float sagCoeff = spanAngle * (0.14 + 0.09 / max(0.55, 0.45 + u_tension * 0.55));
-    float catenaryFactor = 1.0 + sagCoeff * catenaryArc;
+    float signedSag = -sin(midSectorAng) * sagCoeff;
+    float catenaryFactor = 1.0 + signedSag * catenaryArc;
 
-    // Gentle acoustic flutter on spiral rings when mids/treble ring
-    float spiralFlutter = sin(wrapPhase(sectorT * PI)) * sin(wrapPhase(t * 24.0 + r * 30.0)) * u_mids * 0.0035 * dampFactor;
-    float saggedR = r * catenaryFactor + spiralFlutter;
+    // Gentle acoustic flutter on spiral rings when mids/treble ring (float32-safe phase)
+    float spiralFlutter = (u_mids > 0.001)
+        ? sin(wrapPhase(sectorT * PI)) * sin(wrapPhase(u_harm_phase1 + r * 30.0)) * u_mids * 0.0035 * dampFactor
+        : 0.0;
+    float saggedR = r / max(0.70, catenaryFactor) + spiralFlutter;
 
     // Progressive spiral spacing
     float kFloat = radiusToSpiralIndex(saggedR, spiralSpacing);
@@ -538,19 +605,26 @@ void main() {
     float spiralDist = abs(saggedR - ringR);
 
     // Capture spiral threads are finer and more gossamer than primary radial spokes
-    float spiralCore = max(px * 0.62, 0.00062);
+    float spiralCore = max(px * 0.58, 0.00056);
     float spiralSilk = smoothstep(spiralCore * 2.0, spiralCore * 0.2, spiralDist);
     // Start capture spiral outside the hub free-zone, fade gently at far outer corners
     spiralSilk *= smoothstep(0.068, 0.095, r) * smoothstep(1.38, 1.05, r);
 
-    // Delicate concentric hub mesh (inner web core)
-    float hubRingSpacing = 0.014;
-    float hubDist = abs(mod(r + hubRingSpacing * 0.5, hubRingSpacing) - hubRingSpacing * 0.5);
-    float hubMesh = smoothstep(spiralCore * 1.9, spiralCore * 0.2, hubDist) * smoothstep(0.072, 0.052, r) * smoothstep(0.010, 0.022, r);
+    // Viscid capture-silk micro-beading (dense 1-2px morning dew / glue shimmer along spirals)
+    float beadPhase = sectorT * spanAngle * (58.0 + kNear * 16.0) + kNear * 1.7;
+    float beadWave = 0.5 + 0.5 * sin(wrapPhase(beadPhase));
+    spiralSilk *= (0.76 + 0.24 * beadWave);
+    float microDewGlint = pow(beadWave, 12.0) * spiralSilk * (0.28 + u_treble * 0.65);
 
-    // Tangent sheen along the spiral thread
+    // Organic hub mesh (angularly jittered so it avoids a machined bullseye look)
+    float hubRingSpacing = 0.015;
+    float hubWobble = (hash11(floor(phi * 3.5) + 2.1) - 0.5) * 0.004 + sin(wrapPhase(phi * 5.0)) * 0.0022;
+    float hubDist = abs(mod(r + hubWobble + hubRingSpacing * 0.5, hubRingSpacing) - hubRingSpacing * 0.5);
+    float hubMesh = smoothstep(spiralCore * 1.8, spiralCore * 0.2, hubDist) * smoothstep(0.072, 0.052, r) * smoothstep(0.014, 0.026, r);
+
+    // Anisotropic tangent sheen along the spiral thread
     vec2 spiralTan = vec2(-sin(phi), cos(phi));
-    float spiralSheen = 0.55 + 0.45 * abs(dot(spiralTan, normalize(vec2(-0.55, 0.65))));
+    float spiralSheen = 0.18 + 0.82 * pow(1.0 - abs(dot(spiralTan, moonDir2D)), 2.0);
 
     // ------------------------------------------------------------------------
     // 5. Composite Silk Lattice over Backdrop
@@ -559,24 +633,66 @@ void main() {
 
     // Subtle pointer resonator halo (gentle, not overpowering)
     float pointerDist = length(pScreen - mouseVec);
-    float pointerGlow = exp(-pointerDist * 9.0) * (0.06 + u_mids * 0.22 + u_pluck_amplitude * 0.25);
+    float pointerGlow = exp(-pointerDist * 9.0) * (0.04 + u_mids * 0.20 + u_pluck_amplitude * 0.22);
     sceneColor += u_color_resonance.rgb * pointerGlow;
 
     // Gossamer silk threads (clean hierarchy: radials > capture spirals > hub mesh)
-    vec3 radialCol = u_color_silk.rgb * radialSilk * (0.72 * radialSheen);
-    vec3 spiralCol = u_color_silk.rgb * (spiralSilk * 0.48 * spiralSheen + hubMesh * 0.35);
+    vec3 radialCol = u_color_silk.rgb * radialSilk * (0.68 * radialSheen);
+    vec3 spiralCol = u_color_silk.rgb * (spiralSilk * 0.45 * spiralSheen + hubMesh * 0.24);
+    vec3 microDewCol = mix(u_color_dew.rgb, vec3(1.0), 0.35) * microDewGlint;
     vec3 spiralGlow = u_color_resonance.rgb * spiralSilk * (u_mids * 0.45 + u_treble * 0.35 + elasticWaveGlow * 0.65) * dampFactor;
     vec3 waveSilkPulse = u_color_resonance.rgb * radialSilk * (elasticWaveGlow * 0.75) * dampFactor;
 
-    sceneColor += radialCol + spiralCol + radialResonance + spiralGlow + waveSilkPulse;
+    sceneColor += radialCol + spiralCol + microDewCol + radialResonance + spiralGlow + waveSilkPulse;
 
     // ------------------------------------------------------------------------
-    // 6. Crystalline Morning Dewdrops (300+ Simulated Physical Optical Prisms)
+    // 6. Procedural 3D Micro-Dew Beads (Thousands of beads along every strand)
+    // ------------------------------------------------------------------------
+    if (u_dew_density > 0.02 && r > 0.078 && r < 1.28) {
+        // A) Capture-spiral micro-beads (dense along every sector arc)
+        float segArcLen = max(0.02, ringR * spanAngle);
+        float beadCount = max(3.0, floor(segArcLen / 0.014));
+        float beadU = sectorT * beadCount;
+        float beadCell = floor(beadU);
+        float beadFrac = fract(beadU) - 0.5;
+        vec2 beadKey = vec2(rightSpokeAngle * 11.3 + beadCell, kNear * 7.1);
+        float hPres = hash12(beadKey + vec2(1.7, 3.1));
+        if (hPres < mix(0.18, 0.92, clamp(u_dew_density, 0.0, 1.0))) {
+            float jPos = (hash12(beadKey + vec2(5.3, 2.9)) - 0.5) * 0.42;
+            float hSize = hash12(beadKey + vec2(9.1, 4.7));
+            float bRad = max(px * 0.95, mix(0.0012, 0.0026, hSize * hSize));
+            float dtArc = (beadFrac - jPos) * (segArcLen / beadCount);
+            float dnArc = (saggedR - ringR) + bRad * 0.25 * sin(phi);
+            vec2 radialNorm = vec2(cos(phi), sin(phi));
+            vec2 relBead = spiralTan * dtArc + radialNorm * dnArc;
+            vec4 mb = evalMicroBead(relBead, bRad, px, bgColor);
+            sceneColor = mix(sceneColor, mb.rgb, mb.a);
+        }
+
+        // B) Radial-spoke micro-beads (slightly sparser than capture spirals)
+        float radStep = 0.017;
+        float radU = r / radStep;
+        float radCell = floor(radU);
+        float radFrac = fract(radU) - 0.5;
+        vec2 radKey = vec2(bestSpokeAngle * 13.7 + radCell, radCell * 2.9);
+        if (hash12(radKey + vec2(2.3, 6.7)) < mix(0.10, 0.72, clamp(u_dew_density, 0.0, 1.0))) {
+            float jRad = (hash12(radKey + vec2(4.1, 8.3)) - 0.5) * 0.42;
+            float hRSize = hash12(radKey + vec2(7.9, 1.3));
+            float bRadR = max(px * 0.90, mix(0.0011, 0.0023, hRSize * hRSize));
+            vec2 spokePerp = vec2(-spokeDir.y, spokeDir.x);
+            vec2 relRadBead = spokeDir * ((radFrac - jRad) * radStep) + spokePerp * bestSignedDist;
+            vec4 mbr = evalMicroBead(relRadBead, bRadR, px, bgColor);
+            sceneColor = mix(sceneColor, mbr.rgb, mbr.a);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // 7. Crystalline Morning Dewdrops (420 Dynamic Physics Optical Prisms)
     // A) O(1) Polar Spatial Grid lookup for all on-web physical droplets
     // ------------------------------------------------------------------------
     if (r > 0.05 && r < 1.32) {
         float baseS = mod(approxIdx + NUM_RADIALS, NUM_RADIALS);
-        float baseK = clamp(floor(radiusToSpiralIndex(r, spiralSpacing)), 0.0, 31.0);
+        float baseK = clamp(floor(radiusToSpiralIndex(saggedR, spiralSpacing)), 0.0, 31.0);
         for (int ds = -1; ds <= 1; ++ds) {
             float sc = mod(baseS + float(ds) + NUM_RADIALS, NUM_RADIALS);
             for (int dk = -1; dk <= 1; ++dk) {
@@ -584,14 +700,20 @@ void main() {
                 if (kc < 0.0 || kc > 31.0) continue;
                 for (int sl = 0; sl < 4; ++sl) {
                     vec4 tex = texture(u_drop_grid, (vec2(sc * 4.0 + float(sl), kc) + 0.5) / vec2(80.0, 32.0));
-                    if (tex.g <= 0.002) continue;
+                    if (tex.g <= 0.002) {
+                        if (sl == 0 || sl == 2) ++sl;
+                        continue;
+                    }
                     float dropR = tex.g * 0.020;
                     vec2 dropPos = hub + getGridDropPos(sc, kc, sl, tex.r, spiralSpacing, u_tension);
+                    // Subtle pendant sag below strand for larger beads
+                    dropPos.y -= max(0.0, dropR - 0.0045) * 0.45;
                     vec2 diff = p - dropPos;
                     float maxR = dropR * 2.5;
                     if (dot(diff, diff) > maxR * maxR) continue;
-                    vec4 dynDew = evalDewdrop(p, dropPos, dropR, mouseVec, t, aspect, px, 0.0);
-                    sceneColor = mix(sceneColor, dynDew.rgb, dynDew.a) + dynDew.rgb * (1.0 - dynDew.a);
+                    vec3 dynGlow;
+                    vec4 dynDew = evalDewdrop(p, dropPos, dropR, mouseVec, t, aspect, px, 0.0, dynGlow);
+                    sceneColor = mix(sceneColor, dynDew.rgb, dynDew.a) + dynGlow;
                 }
             }
         }
@@ -611,8 +733,9 @@ void main() {
         float maxR = fr.z * 3.8;
         if (dot(diff, diff) > maxR * maxR) continue;
         float fallStretch = clamp(fr.w * 0.55, 0.0, 0.65);
-        vec4 fDew = evalDewdrop(pScreen, fr.xy, fr.z, mouseVec, t, aspect, px, fallStretch);
-        sceneColor = mix(sceneColor, fDew.rgb, fDew.a) + fDew.rgb * (1.0 - fDew.a);
+        vec3 fGlow;
+        vec4 fDew = evalDewdrop(pScreen, fr.xy, fr.z, mouseVec, t, aspect, px, fallStretch, fGlow);
+        sceneColor = mix(sceneColor, fDew.rgb, fDew.a) + fGlow;
     }
 
     // ------------------------------------------------------------------------
